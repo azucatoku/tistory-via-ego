@@ -153,15 +153,22 @@ export async function post(p, site, id, source = 'public') {
         const d = tpl.content
         const meta = (key) =>
           d.querySelector('meta[property="' + key + '"]')?.getAttribute('content')
-        if (meta('article:txid')?.split('_').pop() !== id) return null
-        const nodes = d.querySelectorAll('.tt_article_useless_p_margin.contents_style')
+        // Tistory itself writes this into every page, so it does not depend on the skin.
+        let entry = {}
+        try {
+          entry = JSON.parse(/\bT\.entryInfo\s*=\s*(\{[^<]*?\})\s*;/.exec(raw)?.[1] ?? '{}')
+        } catch {}
+        const known = meta('article:txid')?.split('_').pop() ?? entry.entryId
+        if (String(known) !== id) return null
+        const nodes = d.querySelectorAll('div.contents_style')
         if (nodes.length !== 1) return null
         const el = nodes[0],
           article = el.closest('article') || d
+        // Outside an article element a plain tag list may be the sidebar's.
+        const tagLinks = 'a[rel~=tag]' + (article === d ? '' : ',.tags a[href*="/tag/"]')
         // Preserve source spelling, including entities and spacing. Check the closing
         // boundary by re-parsing it in isolation before accepting this skin.
-        const open =
-          /<div\b[^>]*\bclass=["'][^"']*\btt_article_useless_p_margin\b[^"']*["'][^>]*>/gi
+        const open = /<div\b[^>]*\bclass=["'][^"']*\bcontents_style\b[^"']*["'][^>]*>/gi
         const starts = [...raw.matchAll(open)]
         if (starts.length !== 1) return null
         const tail = raw.slice(starts[0].index + starts[0][0].length)
@@ -173,10 +180,12 @@ export async function post(p, site, id, source = 'public') {
         if (verify.innerHTML !== el.innerHTML) return null
         return {
           title: meta('og:title') || article.querySelector('h1')?.textContent.trim(),
-          category: article.querySelector('span.category,.cate,.txt_category')?.textContent.trim(),
+          category:
+            entry.categoryLabel ||
+            article.querySelector('span.category,.cate,.txt_category')?.textContent.trim(),
           tags: [
             ...new Set(
-              [...article.querySelectorAll('a[rel~=tag],.tags a[href*="/tag/"]')]
+              [...article.querySelectorAll(tagLinks)]
                 .map((a) => a.textContent.trim())
                 .filter(Boolean),
             ),
@@ -217,12 +226,18 @@ export async function post(p, site, id, source = 'public') {
       .find((s) => s.length)
     if (root?.length !== 1) return null
     const article = root[0].closest('article') || document
+    const tagLinks = 'a[rel~=tag]' + (article === document ? '' : ',.tags a[href*="/tag/"]')
+    let label = null
+    for (const { text } of document.scripts)
+      label ??= /\bT\.entryInfo\s*=.*?"categoryLabel":("(?:[^"\\]|\\.)*")/.exec(text)?.[1] ?? null
     return {
       title: meta('og:title') || article.querySelector('h1')?.innerText,
-      category: article.querySelector('.category,.cate,.txt_category')?.innerText?.trim(),
+      category:
+        (label && JSON.parse(label)) ||
+        article.querySelector('.category,.cate,.txt_category')?.innerText?.trim(),
       tags: [
         ...new Set(
-          [...article.querySelectorAll('a[rel~=tag],.tags a[href*="/tag/"]')]
+          [...article.querySelectorAll(tagLinks)]
             .map((a) => a.textContent.trim())
             .filter(Boolean),
         ),

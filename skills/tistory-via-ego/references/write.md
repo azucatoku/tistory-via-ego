@@ -1,10 +1,8 @@
 # 글쓰기
 
-원고를 JSON 파일 하나로 쓰고 명령 하나로 실행한다. 스크립트를 따로 만들거나 코드를 읽을 필요가 없다.
+원고를 `job.json`으로 쓰고 [SKILL.md](../SKILL.md)의 명령으로 실행한다.
 
 ## 1. 원고 파일
-
-작업 폴더에 `job.json`을 UTF-8로 만든다.
 
 ```json
 {
@@ -43,19 +41,13 @@
 | 유튜브 | `{"youtube": "주소"}` |
 
 - 글 조각은 `{"text", "b", "href", "color", "bg"}`이며 문단, `p`, 목록, 인용에 쓴다. 색은 `#ee2323` 형식. 문자열 안의 `<b>`나 마크다운은 글자 그대로 나온다.
-- 사진 경로는 절대 경로나 `job.json` 기준 상대 경로다. 파일 이름은 서로 달라야 한다. `caption`과 `width`는 선택이다.
+- 사진 파일 이름은 서로 달라야 한다. `caption`과 `width`는 선택이다.
 - `alt`에는 `"` `&` `<` `>`를 쓰지 않는다. 장식용만 빈 문자열로 둔다. 보지 않은 사진의 내용을 지어내지 않는다.
 - 블록으로 안 되는 서식은 `blocks` 대신 `html`을 쓴다. 사진 자리는 `<p data-tc-photo="1"></p>`, 파일 정보는 `photos` 배열에 넣는다.
 
 글을 새로 쓰거나 다듬을 때는 [원고 작성](compose.md)을 함께 본다.
 
-## 2. 실행
-
-```sh
-ego-browser nodejs -e "await (await import('file:///스킬폴더/scripts/job.mjs')).job('C:/작업폴더/job.json')"
-```
-
-탭을 열고 닫는 일은 스크립트가 한다. `compose`만 할 때는 `ego-browser nodejs -e` 대신 `node --input-type=module -e`를 써도 된다.
+## 2. 이어서 실행
 
 미리보기한 뒤 저장할 때는 `until`만 바꿔 다시 실행한다. 이전 실행이 남긴 자동저장은 내용을 대조해 알아본다. `job.draft.json`이 이미 있고 내용이 다르면 새 번호를 붙인다.
 
@@ -75,6 +67,6 @@ ego-browser nodejs -e "await (await import('file:///스킬폴더/scripts/job.mjs
 | `PAGE_UNRESPONSIVE`, `DIALOG_OPEN` | 멈추고 화면의 안내를 사용자에게 알린다. |
 | `STOPPED` | `message`대로 원고나 조건을 고쳐 다시 실행한다. |
 
-결과에 `space`가 있으면 확인할 수 있게 탭을 남겨 둔 것이다. 같은 글을 다시 실행하면 그 탭은 닫힌다. 그만두려면 같은 방식으로 `.close(번호)`를 실행한다.
+결과에 `space`가 있으면 확인할 수 있게 탭을 남겨 둔 것이다. 같은 글을 다시 실행하면 그 탭은 닫힌다. 그만두려면 `{"do": "close", "space": 번호}`를 실행한다.
 
 대표이미지는 저장해도 풀릴 수 있다. 발행 전에 사용자가 확인하도록 안내한다.

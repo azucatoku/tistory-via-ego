@@ -4,6 +4,8 @@
 
 티스토리 글을 AI와 함께 쓰고, 실제 편집기에 넣어 PC·모바일 화면까지 확인한 뒤 임시저장합니다. **발행은 직접 하세요.** AI는 발행 버튼을 누르지 않습니다.
 
+![왼쪽은 부탁하는 말, 오른쪽은 PC와 모바일 미리보기. 소제목 아래에 사진과 노란 배경 문장, 계절별 간격 표가 차례로 놓여 있다](docs/preview.png)
+
 티스토리에 로그인해 둔 [Ego Lite](https://github.com/citrolabs/ego-lite) 브라우저를 AI가 대신 조작합니다. Open API 키도, 비밀번호를 AI에 알려줄 일도 없습니다.
 
 ## 하는 일과 하지 않는 일
@@ -33,11 +35,17 @@
 - Codex나 Claude Code처럼 스킬을 설치할 수 있는 AI
 - [Ego Lite](https://github.com/citrolabs/ego-lite). 설치한 뒤 Ego 창에서 티스토리에 로그인해 두세요.
 
-Node.js는 따로 설치하지 않아도 됩니다. 글 보관이나 HTML 검사 같은 [부가 기능](#그-밖의-기능)을 쓸 때만 Python 3.11 이상이 필요합니다.
+이 밖에 따로 설치할 것은 없습니다.
 
 ## 설치
 
-Node.js가 있다면 터미널에서 한 줄로 설치할 수 있습니다.
+**Claude Code**에서는 대화창에 이 한 줄을 입력합니다.
+
+```text
+/plugin install tistory-via-ego --marketplace azucatoku/tistory-via-ego
+```
+
+**Codex를 비롯한 다른 AI**는 터미널에서 설치합니다. Node.js가 필요합니다.
 
 ```sh
 npx skills add azucatoku/tistory-via-ego
@@ -67,7 +75,7 @@ npx skills add azucatoku/tistory-via-ego
 
 ## 첫 사용
 
-새 대화를 열고 아래 문장을 복사해 내용만 바꾸세요. Codex에서는 `$tistory-via-ego`, Claude Code에서는 `/tistory-via-ego`로 시작합니다.
+새 대화를 열고 아래 문장을 복사해 내용만 바꾸세요. Codex에서는 `$tistory-via-ego`, Claude Code에서는 `/tistory-via-ego`로 시작합니다. 플러그인으로 설치했다면 `/tistory-via-ego:tistory-via-ego`입니다.
 
 **1. 원고만 만들기**
 

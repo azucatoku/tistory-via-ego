@@ -1,0 +1,12 @@
+{
+  "name": "tistory-via-ego",
+  "description": "티스토리 글쓰기 스킬",
+  "owner": { "name": "azucatoku" },
+  "plugins": [
+    {
+      "name": "tistory-via-ego",
+      "source": "./",
+      "description": "티스토리 글쓰기, 미리보기, 임시저장"
+    }
+  ]
+}

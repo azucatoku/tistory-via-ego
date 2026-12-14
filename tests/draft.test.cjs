@@ -339,6 +339,24 @@ test('public fetch preserves original HTML, refuses mismatched IDs and resumes o
   assert.equal(calls, 2)
   assert.equal(JSON.parse((await readFile(out, 'utf8')).trim().split('\n')[1]).html, body)
 })
+test('a public post is read the same way whatever the skin', async (t) => {
+  const p = page(t)
+  p.url = async () => site + '/'
+  const body = '<p>본문</p>\n<div>끝</div>'
+  const info = '<script>window.T.entryInfo = {"entryId":42,"isAuthor":false,"categoryLabel":"식물/물 & 흙"};</script>'
+  const sidebar = '<div class="tags"><a href="/tag/side">사이드바</a></div>'
+  const head = '<meta property="og:title" content="글">' + info
+  const read = (html) => {
+    p.fetch = async (path) => ({ ok: true, url: site + path, body: html })
+    return post(p, site, 42)
+  }
+  const end = '<!-- System - START -->'
+  const plain = await read(
+    head + '<main><div class="contents_style">' + body + '</div>' + end + '<a rel="tag" href="/tag/a">가</a></main>' + sidebar,
+  )
+  assert.deepEqual([plain.category, plain.tags.join(), plain.html], ['식물/물 & 흙', '가', body])
+  await assert.rejects(read(head.replace('42', '43') + '<div class="contents_style">' + body + '</div>' + end))
+})
 test('single images only, separate captions, HTML escaping, omit vs empty alt', async (t) => {
   const p = page(t),
     w = writer(p, site)
@@ -844,8 +862,11 @@ async function blog(t) {
     },
   }
   globalThis.taskSpace = async () => task
-  const { job, drafts } = require(root + 'job.mjs')
-  b.drafts = () => drafts(site)
+  const { job } = require(root + 'job.mjs')
+  b.drafts = async () => {
+    await writeFile(b.file, JSON.stringify({ do: 'drafts', site }))
+    return job(b.file)
+  }
   b.run = async (input) => {
     await writeFile(
       b.file,
