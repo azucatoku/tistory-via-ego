@@ -1,6 +1,7 @@
 /** Pure helpers for composing and comparing drafts. No browser or file access. */
 import { basename, extname, isAbsolute } from 'node:path'
 import { hash, requireThat as check } from './common.mjs'
+import { decode } from './html.mjs'
 import { confirmImages, validateAlt } from './images.mjs'
 
 export { hash }
@@ -337,11 +338,12 @@ function unsigned(paths) {
     })
     .join(',')
 }
-export function fingerprint(site, metadata, html) {
-  const stable = html.replace(
+export const stable = (html) =>
+  html.replace(
     /(\[##_(?:Image(?:Grid|Slide)?|File)\|)([^|]+)/gi,
     (_, prefix, paths) => prefix + unsigned(paths),
   )
+export function fingerprint(site, metadata, html) {
   return {
     site,
     title: metadata.title,
@@ -349,7 +351,7 @@ export function fingerprint(site, metadata, html) {
     tags: tagSort(metadata.tags),
     length: html.length,
     hash: hash(html),
-    stableHash: hash(stable),
+    stableHash: hash(stable(html)),
   }
 }
 export function compare(expected, actual) {
@@ -386,4 +388,65 @@ export function checkPreviews(title, desktop, mobile, { images = 0, files = 0, m
     desktop.images === mobile.images && desktop.files === mobile.files,
     '미리보기 간 첨부 수 불일치',
   )
+}
+
+/**
+ * Replace words in the HTML of a published post and leave every tag and attachment as it is.
+ * Each "from" must point at one place, unless all is true.
+ */
+export function rewrite(html, changes) {
+  check(
+    Array.isArray(changes) && changes.length > 0 && changes.length <= 20,
+    'replace에 바꿀 내용을 1~20개 적으세요',
+  )
+  const markup =
+    /\[##_[\s\S]*?_##\]|<!--[\s\S]*?-->|<(script|style)\b[\s\S]*?<\/\1\s*>|<[^>]*>/gi
+  const parts = []
+  let at = 0
+  for (const m of html.matchAll(markup)) {
+    parts.push({ text: html.slice(at, m.index) }, { tag: m[0] })
+    at = m.index + m[0].length
+  }
+  parts.push({ text: html.slice(at) })
+  const done = changes.map((change, i) => {
+    const { from, to, all = false } = change ?? {}
+    const label = i + 1 + '번째 변경: '
+    const line = (s) => typeof s === 'string' && !/[\r\n\0]/.test(s) && !/\[##_|_##\]/.test(s)
+    check(
+      line(from) && from.trim() && line(to) && from !== to,
+      label + 'from과 to를 한 줄로 쓰세요. 지우려면 to를 빈 문자열로 둡니다',
+    )
+    // The editor stores some spaces as non-breaking ones, which look the same.
+    const words = new RegExp(
+      from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/[ \u00a0]/g, '[ \\u00a0]'),
+      'g',
+    )
+    const found = parts.filter((x) => x.text).flatMap((part) =>
+      [...decode(part.text).matchAll(words)].map((m) => ({ part, at: m.index, size: m[0].length })),
+    )
+    check(
+      found.length,
+      label + '글에서 찾지 못했습니다. 굵은 글씨나 링크를 걸치지 않는 짧은 구절로 쓰세요',
+    )
+    check(
+      found.length === 1 || all === true,
+      label +
+        found.length +
+        '곳에 있습니다. 앞뒤 글자를 더 넣거나, 모두 바꾸려면 "all": true를 넣으세요',
+    )
+    const around = (s, a, b) => s.slice(Math.max(0, a - 20), b + 20).trim()
+    const first = decode(found[0].part.text)
+    const after = first.slice(0, found[0].at) + to + first.slice(found[0].at + found[0].size)
+    for (const part of new Set(found.map((x) => x.part)))
+      part.text = entities(decode(part.text).replace(words, () => to)).replaceAll(
+        '\u00a0',
+        '&nbsp;',
+      )
+    return {
+      before: around(first, found[0].at, found[0].at + found[0].size),
+      after: around(after, found[0].at, found[0].at + to.length),
+      places: found.length,
+    }
+  })
+  return { html: parts.map((x) => x.tag ?? x.text).join(''), changes: done }
 }

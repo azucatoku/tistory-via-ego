@@ -5,9 +5,16 @@ const { mkdtemp, writeFile, readFile, utimes, rm } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const root = '../skills/tistory-via-ego/scripts/'
-const { compose, validateDraft, insert, weave, fingerprint, compare, checkPreviews } = require(
-  root + 'draft.mjs',
-)
+const {
+  compose,
+  validateDraft,
+  insert,
+  weave,
+  rewrite,
+  fingerprint,
+  compare,
+  checkPreviews,
+} = require(root + 'draft.mjs')
 const { imageKeys } = require(root + 'images.mjs')
 const { writer } = require(root + 'writer.mjs')
 const { post, collect } = require(root + 'reader.mjs')
@@ -102,7 +109,7 @@ test('incomplete, overloaded, or missing mobile media prevents saving', () => {
 function page(t, store = []) {
   const url = site + '/manage/newpost/?type=post'
   const dom = new JSDOM(
-    '<textarea class="textarea_tit"></textarea><div id="category-btn"><span class="mce-txt">카테고리</span></div><button><span class="mce-txt">HTML</span></button><iframe id="editor-tistory_ifr"></iframe><div class="cm-s-tistory-html CodeMirror"></div><a class="action" href="#">임시저장</a><a class="count"></a>\n0개의 파일을 업로드 중입니다.',
+    '<textarea class="textarea_tit"></textarea><div id="category-btn"><span class="mce-txt">카테고리</span></div><button id="editor-mode-layer-btn-open"><span class="mce-txt">HTML</span></button><iframe id="editor-tistory_ifr"></iframe><div class="cm-s-tistory-html CodeMirror"></div><a class="action" href="#">임시저장</a><a class="count"></a>\n0개의 파일을 업로드 중입니다.',
     { url, runScripts: 'outside-only' },
   )
   const w = dom.window,
@@ -141,7 +148,13 @@ function page(t, store = []) {
     },
     waitForSelector: async (s) => assert.equal(s, '#editor-mode-layer-btn-open'),
     evaluate: async (fn, arg) => w.eval('(' + fn.toString() + ')')(arg),
-    waitForFunction: async (fn, arg) => assert.ok(await p.evaluate(fn, arg), 'unmet wait: ' + fn),
+    waitForFunction: async (fn, arg) => {
+      for (let n = 0; n < 12; n++) {
+        if (await p.evaluate(fn, arg)) return true
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      assert.fail('unmet wait: ' + fn)
+    },
     fill: async (s, v) => {
       d.querySelector(s).value = v
     },
@@ -877,6 +890,184 @@ async function blog(t) {
   b.saves = () => b.pages.reduce((n, p) => n + p.saves, 0)
   return b
 }
+// The same blog with a post list, edit screens and the panel that publishes.
+async function liveBlog(t, settings) {
+  const b = await blog(t)
+  const home = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE }
+  t.after(() => Object.assign(process.env, home))
+  process.env.HOME = process.env.USERPROFILE = b.dir
+  if (settings)
+    await writeFile(join(b.dir, '.tistory-via-ego.json'), JSON.stringify({ [site + '/']: settings }))
+  Object.assign(b, { posts: [], presses: 0 })
+  const task = await globalThis.taskSpace()
+  const { newPage } = task
+  task.newPage = async () => {
+    const p = await newPage(),
+      { goto, click, fill, d } = p
+    const { paste } = p.keyboard
+    let editing = null,
+      panel = {},
+      moved = null,
+      typed = ''
+    const addTag = (tag) => {
+      const a = d.body.appendChild(d.createElement('span'))
+      a.className = 'txt_tag'
+      a.innerHTML = `<a aria-label="${tag} 태그 수정">#${tag}</a><a class="btn_delete"><span>${tag} 태그 삭제</span></a>`
+    }
+    const tagsNow = () =>
+      [...d.querySelectorAll('.txt_tag > a[aria-label]')].map((x) => x.textContent.slice(1))
+    const draw = () => {
+      const locked = editing && d.querySelector('#open0').checked
+      const menu = (s) =>
+        `<button class="select_btn" ${locked && !/^댓글/.test(s) ? 'disabled' : ''}><i class="mce-txt">${s}</i></button>`
+      d.querySelector('.options').innerHTML =
+        menu(panel.comments ? '댓글 허용' : '댓글 비허용') +
+        menu(panel.topic) +
+        (panel.thumbnail
+          ? `<div class="box_thumb"><span class="thumb_g" style="background-image: url(&quot;https:${'//'}img.example.invalid/?fname=${encodeURIComponent('https:' + '//blog.kakaocdn.net/dna/' + panel.thumbnail + '/AAAA/img.png')}&quot;);"><button class="ico_delete">삭제</button></span></div>`
+          : '<div class="inner_box"><input type="file"></div>')
+    }
+    p.setInputFiles = async (s, [file]) => {
+      assert.ok(d.querySelector(s))
+      panel.thumbnail = 'new/' + file.split(/[\\/]/).pop().replace(/\W/g, '')
+      draw()
+    }
+    p.fill = async (s, v) => {
+      if (s === 'input[name=tagText]') typed = v
+      else if (editing) d.querySelector(s).value = v
+      else await fill(s, v)
+    }
+    // deaf names a field that ignores what was done to it, as a changed page might.
+    p.press = async () => b.deaf !== 'tags' && addTag(typed)
+    const at = (path) => (p.url = async () => site + path)
+    const label = () => d.querySelector('#category-btn .mce-txt')
+    p.waitForSelector = async (s) => assert.ok(d.querySelector(s), s)
+    p.goto = async (to) => {
+      const { pathname, searchParams } = new URL(to)
+      if (pathname === '/manage/post') return goto(to)
+      if (pathname === '/manage/posts') {
+        at(pathname)
+        const words = searchParams.get('searchKeyword') ?? ''
+        const rows = b.posts.filter((x) => x.title.includes(words) && !(words && x.fresh))
+        d.querySelector('#mArticle')?.remove()
+        const list = d.body.appendChild(d.createElement('div'))
+        list.id = 'mArticle'
+        list.innerHTML = rows.length
+          ? rows
+              .map(
+                (x) =>
+                  `<li><input type="checkbox" id="c${x.id}"><div class="post_cont"><a class="link_cont">${x.title}</a></div><div class="btn_opt"><span class="txt_ellip">${x.visibility}</span></div></li>`,
+              )
+              .join('')
+          : '글이 없습니다'
+        return
+      }
+      editing = b.posts.find((x) => pathname === '/manage/post/' + x.id)
+      at('/manage/newpost/' + editing.id + '?type=post')
+      d.querySelector('textarea').value = editing.title
+      d.querySelector('#editor-tistory_ifr').contentDocument.body.innerHTML = 'x'
+      p.html = editing.html
+      label().textContent = editing.category
+      for (const tag of editing.tags) addTag(tag)
+    }
+    p.keyboard.paste = async (v) => {
+      if (!editing) return paste(v)
+      p.html = b.spoil ? b.spoil(v) : v
+    }
+    const pick = (id) => {
+      for (const x of d.querySelectorAll('#panel input')) x.checked = x.id === id
+      d.querySelector('#publish-btn').textContent = id === 'open0' ? '비공개 저장' : '공개 발행'
+      const date = editing ? editing.date : '현재'
+      d.querySelector('.dates').innerHTML =
+        id === 'open0' ? '' : '<button class="btn_date on">' + (b.date ?? date) + '</button>'
+    }
+    p.click = async (s) => {
+      if (s === '#publish-layer-btn') {
+        if (d.querySelector('#panel')) return {}
+        const box = d.body.appendChild(d.createElement('div'))
+        box.id = 'panel'
+        box.setAttribute('role', 'dialog')
+        box.innerHTML =
+          '<input type="radio" id="open20"><input type="radio" id="open15"><input type="radio" id="open0"><span class="dates"></span><div class="options"></div><button id="unpublish-btn"></button><button id="publish-btn"></button>'
+        pick(editing?.visibility === '비공개' ? 'open0' : 'open20')
+        panel = { comments: true, topic: '선택 안 함', thumbnail: 'first/photo', ...editing?.panel }
+        if (moved && editing) panel.topic = moved
+        draw()
+        return {}
+      }
+      if (s === '#unpublish-btn') return d.querySelector('#panel').remove(), {}
+      if (s === '.box_thumb .ico_delete') {
+        panel.thumbnail = null
+        return draw(), {}
+      }
+      if (s === '#tc-menu') {
+        const x = d.querySelector(s)
+        if (x.className === 'select_btn') {
+          const comments = /^댓글/.test(x.textContent)
+          const items = comments
+            ? ['댓글 허용', '댓글 비허용']
+            : ['선택 안 함', '취미·건강', '- 취미', '- 사진']
+          for (const text of items) {
+            const item = d.querySelector('.options').appendChild(d.createElement('div'))
+            item.setAttribute('role', 'menuitem')
+            if (text === '취미·건강') item.className = 'disabled'
+            item.textContent = text
+          }
+        } else {
+          if (/^댓글/.test(x.textContent)) panel.comments = x.textContent === '댓글 허용'
+          else if (b.deaf !== 'topic') panel.topic = x.textContent
+          draw()
+        }
+        return {}
+      }
+      if (s === '#tc-remove-tag') return d.querySelector(s).parentElement.remove(), {}
+      if (s === '#category-btn') {
+        for (const [i, text] of ['식물', '- 물 주기', '- 여행 (비공개)', '- 식물 (비공개)'].entries()) {
+          const x = d.body.appendChild(d.createElement('div'))
+          x.setAttribute('role', 'option')
+          x.id = 'category-item-' + i
+          x.textContent = text
+        }
+        return {}
+      }
+      if (/^#category-item-/.test(s)) {
+        label().textContent = d.querySelector(s).textContent.replace('- ', '')
+        // The category brings its own topic along.
+        moved = '- 사진'
+        return {}
+      }
+      if (/^#open\d+$/.test(s)) return pick(s.slice(1)), {}
+      // Only the page shown after the paste can reveal what the change did elsewhere.
+      p.rendered = b.tamper && editing && p.html !== editing.html ? b.tamper(p.html) : undefined
+      if (s !== '#publish-btn') return click(s)
+      b.presses++
+      const visibility = b.force ?? (d.querySelector('#open0').checked ? '비공개' : '공개')
+      const html = b.keep ? b.keep(p.html) : p.html
+      const now = {
+        title: d.querySelector('textarea').value,
+        html,
+        visibility,
+        category: label().textContent,
+        tags: tagsNow(),
+        panel: { ...panel, ...b.settle },
+      }
+      if (editing) Object.assign(editing, now)
+      else
+        b.posts.unshift({
+          ...now,
+          id: String(614 + b.posts.length),
+          date: '2026-01-02 09:00',
+          fresh: true,
+        })
+      b.autosave = null
+      if (b.lost) throw Error('no answer')
+      at('/manage/posts')
+      return {}
+    }
+    return p
+  }
+  return b
+}
 test('a job previews, then saves once and reads the draft back', async (t) => {
   const b = await blog(t)
   assert.match((await b.run({ until: 'save', block: [] })).message, /모르는 항목: block\./)
@@ -983,4 +1174,258 @@ test('review compares the editor with the manuscript, not with itself', async (t
   const film = page(t)
   const v = writer(film, site)
   await v.review(await v.stage(compose({ title: '영상', blocks: [{ youtube: 'abcdefghijk' }] })))
+})
+test('publishing stays off until the user switches it on for this blog', async (t) => {
+  for (const settings of [undefined, { edit: true }, { publish: 'true' }]) {
+    const b = await liveBlog(t, settings)
+    assert.equal((await b.run({ until: 'publish' })).code, 'SWITCHED_OFF')
+    assert.deepEqual([b.pages.length, b.presses], [0, 0])
+  }
+  const b = await liveBlog(t, { publish: true })
+  const edit = { do: 'edit', site, id: 1, replace: [{ from: '가', to: '나' }] }
+  await writeFile(b.file, JSON.stringify(edit))
+  const { job } = require(root + 'job.mjs')
+  assert.equal((await job(b.file)).code, 'SWITCHED_OFF')
+  assert.equal(b.pages.length, 0)
+})
+test('a post is published once, privately unless told otherwise', async (t) => {
+  const b = await liveBlog(t, { publish: true })
+  assert.match((await b.run({ until: 'save', visibility: 'public' })).message, /publish에서만/)
+  // The saved draft of the same title is what the user has just agreed to publish.
+  assert.equal((await b.run({ until: 'save' })).ok, true)
+  const first = await b.run({ until: 'publish' })
+  assert.equal(first.ok, true, JSON.stringify(first))
+  assert.deepEqual([first.visibility, first.id, b.posts[0].visibility], ['private', '614', '비공개'])
+  assert.match(first.warnings.join(), /같은 제목의 초안이 남아/)
+  assert.equal((await b.run({ until: 'publish' })).code, 'ALREADY_POSTED')
+  // What the blog kept is compared with the manuscript, not assumed.
+  b.keep = (v) => v.replace('물을 줬다', '물을 안 줬다')
+  const changed = await b.run({ until: 'publish', title: '다른 글' })
+  assert.deepEqual([changed.code, changed.id], ['PUBLISHED_UNVERIFIED', '615'])
+  b.keep = undefined
+  // A post that turns out public against the request is reported, never called done.
+  b.force = '공개'
+  const exposed = await b.run({ until: 'publish', title: '새어 나간 글' })
+  assert.deepEqual([exposed.ok, exposed.code], [false, 'PUBLISHED_UNVERIFIED'])
+  assert.match(exposed.message, /공개 범위가 다르게 표시됩니다: 공개/)
+  b.force = undefined
+  // A lost answer is settled by looking, not by pressing again.
+  b.lost = true
+  const second = await b.run({ until: 'publish', visibility: 'public', title: '둘째' })
+  assert.equal(second.ok, true, JSON.stringify(second))
+  assert.deepEqual([b.posts[0].visibility, b.presses, b.posts.length], ['공개', 4, 4])
+})
+test('the thumbnail, topic and comments are set and checked after publishing', async (t) => {
+  const b = await liveBlog(t, { publish: true })
+  await writeFile(join(b.dir, 'cover.png'), 'x')
+  const wish = { thumbnail: 'cover.png', topic: '사진', comments: false }
+  assert.match((await b.run({ until: 'save', ...wish })).message, /publish에서만/)
+  assert.match((await b.run({ until: 'publish', thumbnail: 'none.png' })).message, /찾을 수 없/)
+  assert.equal(b.pages.length, 0)
+  const r = await b.run({ until: 'publish', ...wish })
+  assert.equal(r.ok, true, JSON.stringify(r))
+  assert.deepEqual(b.posts[0].panel, { comments: false, topic: '- 사진', thumbnail: 'new/coverpng' })
+  // A heading in the topic list is not a topic, and nothing is published without the one asked for.
+  const heading = await b.run({ until: 'publish', title: '둘째', topic: '취미·건강' })
+  assert.match(heading.message, /고를 수 없는 항목/)
+  assert.equal(b.presses, 1)
+  b.deaf = 'topic'
+  const deaf = await b.run({ until: 'publish', title: '둘째', topic: '사진' })
+  assert.match(deaf.message, /요청대로 바뀌지 않았습니다/)
+  assert.equal(b.presses, 1)
+  // The blog kept something else than the panel showed.
+  b.settle = { thumbnail: 'first/photo' }
+  const lost = await b.run({ until: 'publish', title: '셋째', thumbnail: 'cover.png' })
+  assert.equal(lost.code, 'PUBLISHED_UNVERIFIED')
+})
+test('a preview that is drawn twice is read after it settles', async (t) => {
+  const p = page(t),
+    w = writer(p, site)
+  const ticket = await w.stage(draft)
+  const { click } = p
+  let redrawn = 0
+  p.click = async (s) => {
+    const r = await click(s)
+    if (s !== '#preview-btn' && s !== 'text="아이폰 X"') return r
+    const { body, documentElement } = p.d.querySelector('[srcdoc]').contentDocument
+    const full = body.innerHTML
+    setTimeout(() => {
+      redrawn++
+      delete documentElement.dataset.tcDrawn
+      body.innerHTML = ''
+      setTimeout(() => (body.innerHTML = full), 60)
+    }, 150)
+    return r
+  }
+  assert.equal((await w.review(ticket)).desktop.flowMatches, true)
+  assert.equal(redrawn, 3)
+})
+test('two publishes of one ticket press the button once', async (t) => {
+  const b = await liveBlog(t, { publish: true })
+  const p = await (await globalThis.taskSpace()).newPage(),
+    w = writer(p, site)
+  await w.open({ settle: 0 })
+  const ticket = await w.stage(draft),
+    review = await w.review(ticket),
+    copy = structuredClone(ticket)
+  const results = await Promise.allSettled([
+    w.publish(ticket, review, 'private'),
+    writer(p, site, copy).publish(copy, review, 'private'),
+  ])
+  assert.ok(results.some((r) => r.status === 'rejected'))
+  assert.equal(b.presses, 1)
+})
+test('a panel that shows something else is not confirmed', async (t) => {
+  const b = await liveBlog(t, { publish: true })
+  b.date = '예약'
+  const r = await b.run({ until: 'publish', visibility: 'public' })
+  assert.match(r.message, /발행하지 않았습니다/)
+  assert.deepEqual([b.presses, b.posts.length, r.space], [0, 0, 7])
+})
+test('an edit is shown first and applied only with its own code', async (t) => {
+  const b = await liveBlog(t, { edit: true })
+  const { job } = require(root + 'job.mjs')
+  const html = '<h3>제목</h3>\n<p>물은 5일에 한 번.</p>\n<script>ad()</script>'
+  const live = {
+    id: '42',
+    title: '물 주기',
+    html,
+    category: '식물',
+    tags: ['화분'],
+    visibility: '공개',
+    date: '2021-03-20 23:41',
+  }
+  b.posts.push(live)
+  const edit = async (more) => {
+    const input = { do: 'edit', site, id: 42, replace: [{ from: '5일', to: '7일' }], ...more }
+    await writeFile(b.file, JSON.stringify(input))
+    return job(b.file)
+  }
+  const plan = await edit()
+  assert.equal(plan.ok, true, JSON.stringify(plan))
+  assert.deepEqual([live.html, b.presses], [html, 0])
+  assert.equal(plan.changes[0].after, '물은 7일에 한 번.')
+  assert.equal(JSON.parse(await readFile(plan.backup, 'utf8')).html, html)
+  // The code belongs to this change of this text.
+  assert.equal((await edit({ confirm: 'wrong' })).code, 'CONFIRM_AGAIN')
+  const other = { confirm: plan.confirm, replace: [{ from: '5일', to: '9일' }] }
+  assert.equal((await edit(other)).code, 'CONFIRM_AGAIN')
+  live.html = html.replace('제목', '새 제목')
+  assert.equal((await edit({ confirm: plan.confirm })).code, 'CONFIRM_AGAIN')
+  live.html = html
+  // A date that would move, or any other change in the preview, stops before the button.
+  b.date = '현재'
+  assert.match((await edit({ confirm: plan.confirm })).message, /발행일이 유지되지/)
+  b.date = undefined
+  b.spoil = (v) => v.replace('<h3>제목</h3>\n', '')
+  assert.match((await edit({ confirm: plan.confirm })).message, /붙여넣기/)
+  b.spoil = undefined
+  b.tamper = (v) => v.replace('제목', '')
+  assert.match((await edit({ confirm: plan.confirm })).message, /달라진 곳이 있습니다/)
+  b.tamper = undefined
+  assert.deepEqual([live.html, b.presses], [html, 0])
+  const done = await edit({ confirm: plan.confirm })
+  assert.equal(done.ok, true, JSON.stringify(done))
+  assert.equal(live.html, html.replace('5일', '7일'))
+  assert.deepEqual([live.visibility, b.presses], ['공개', 1])
+  assert.notEqual((await edit()).backup, plan.backup)
+})
+test('the details of a published post change only as shown', async (t) => {
+  const b = await liveBlog(t, { edit: true })
+  const { job } = require(root + 'job.mjs')
+  await writeFile(join(b.dir, 'cover.png'), 'x')
+  const live = {
+    id: '42',
+    title: '물 주기',
+    html: '<p>물은 5일에 한 번.</p>',
+    category: '식물',
+    tags: ['화분', '물'],
+    visibility: '공개',
+    date: '2021-03-20 23:41',
+    panel: { comments: true, topic: '- 취미', thumbnail: 'old/one' },
+  }
+  const before = structuredClone(live)
+  b.posts.push(live)
+  const edit = async (more) => {
+    await writeFile(b.file, JSON.stringify({ do: 'edit', site, id: 42, ...more }))
+    return job(b.file)
+  }
+  assert.match((await edit({})).message, /바꿀 내용/)
+  assert.match((await edit({ title: '물 주기', topic: '취미' })).message, /이미 그렇게/)
+  const wish = {
+    title: '물 주는 날',
+    category: '물 주기',
+    tags: ['물', '기록'],
+    thumbnail: 'cover.png',
+    comments: false,
+  }
+  const plan = await edit(wish)
+  assert.equal(plan.ok, true, JSON.stringify(plan))
+  assert.deepEqual(
+    plan.changes.map((x) => x.item),
+    ['제목', '분류', '태그', '댓글 허용', '썸네일'],
+  )
+  assert.equal(JSON.stringify(plan.changes[2].before), JSON.stringify(before.tags))
+  assert.deepEqual([live, b.presses], [before, 0])
+  // Another picture under the same name is another change.
+  await writeFile(join(b.dir, 'cover.png'), 'y')
+  assert.equal((await edit({ ...wish, confirm: plan.confirm })).code, 'CONFIRM_AGAIN')
+  await writeFile(join(b.dir, 'cover.png'), 'x')
+  const done = await edit({ ...wish, confirm: plan.confirm })
+  assert.equal(done.ok, true, JSON.stringify(done))
+  assert.deepEqual(
+    [live.title, live.category, live.tags, live.html, live.visibility],
+    ['물 주는 날', '물 주기', ['물', '기록'], before.html, '공개'],
+  )
+  assert.deepEqual(live.panel, { comments: false, topic: '- 취미', thumbnail: 'new/coverpng' })
+  assert.equal(b.presses, 1)
+  b.deaf = 'tags'
+  const more = await edit({ tags: ['물', '기록', '봄'] })
+  const missed = await edit({ tags: ['물', '기록', '봄'], confirm: more.confirm })
+  assert.match(missed.message, /태그가 요청과 다릅니다/)
+  assert.equal(b.presses, 1)
+  b.deaf = undefined
+  // A hidden category is found by the name people use. An exact name still comes first.
+  for (const [category, shown] of [
+    ['여행', '여행 (비공개)'],
+    ['식물', '식물'],
+  ]) {
+    const move = await edit({ category })
+    assert.equal((await edit({ category, confirm: move.confirm })).ok, true, category)
+    assert.equal(live.category, shown)
+  }
+  const lost = await edit({ category: '물' })
+  assert.match((await edit({ category: '물', confirm: lost.confirm })).message, /이름: .*물 주기/)
+  const presses = b.presses
+  const none = await edit({ thumbnail: false })
+  assert.equal((await edit({ thumbnail: false, confirm: none.confirm })).ok, true)
+  assert.deepEqual([live.panel.thumbnail, b.presses], [null, presses + 1])
+  live.visibility = '비공개'
+  assert.match((await edit({ topic: '사진' })).message, /비공개 글은 홈주제/)
+  assert.equal((await edit({ topic: '취미', comments: true })).ok, true)
+  // Here the topic cannot be put back, so the user hears about it.
+  const move = await edit({ category: '물 주기' })
+  const told = await edit({ category: '물 주기', confirm: move.confirm })
+  assert.match(told.warnings.join(), /홈주제도 바꿨습니다: 취미 → 사진/)
+})
+test('words change in text only and must point at one place', () => {
+  const html =
+    '<li><a href="#a" title="봄">봄</a></li><h3 id="a">봄</h3><p>가&nbsp;나 &lt;다&gt; · <b>라</b></p>[##_Image|봄|{"alt":"봄"}_##]<script>var 봄</script><!-- 봄 -->'
+  const all = rewrite(html, [{ from: '봄', to: '여름 & <가을>', all: true }])
+  assert.equal(all.changes[0].places, 2)
+  assert.equal(all.html, html.replaceAll('>봄<', '>여름 &amp; &lt;가을&gt;<'))
+  // A space also finds the non-breaking one the editor stores. Other text keeps its spelling.
+  const one = rewrite(html, [{ from: '가 나 <다>', to: '마' }])
+  assert.equal(one.html, html.replace('가&nbsp;나 &lt;다&gt;', '마'))
+  for (const change of [
+    { from: '봄', to: '여름' },
+    { from: '없는 말', to: '가' },
+    { from: '· 라', to: '가' },
+    { from: '라', to: '라' },
+    { from: ' ', to: '가' },
+    { from: '라', to: '[##_Image|x|_##]' },
+    { from: 'var', to: '가' },
+  ])
+    assert.throws(() => rewrite(html, [change]), undefined, JSON.stringify(change))
+  assert.throws(() => rewrite(html, []))
 })

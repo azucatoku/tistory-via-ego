@@ -1,7 +1,8 @@
 /**
  * The single entry point. A job file says what to do, and the result is one JSON object.
- * "until" writes a post: compose, enter, preview, save once, read back. Those steps share one
- * process, so a ticket or an expected value never has to leave it. "do" names everything else.
+ * "until" writes a post: compose, enter, preview, save or publish once, read back. Those steps
+ * share one process, so a ticket or an expected value never has to leave it. "do" names
+ * everything else.
  */
 import { readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -9,14 +10,18 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as archive from './archive.mjs'
 import { failure, hash, origin, requireThat as check } from './common.mjs'
-import { compose, validateDraft } from './draft.mjs'
+import { compose, stable, validateDraft } from './draft.mjs'
 import { checkArticle, checkSkin } from './frontend.mjs'
+import { allowed, applyEdit, checkOptions, confirmPost, planEdit } from './publish.mjs'
 import * as reader from './reader.mjs'
 import { comparePages, inspect, lighthouse } from './seo.mjs'
 import { writer } from './writer.mjs'
 
-const STEPS = ['compose', 'preview', 'save']
-const KEYS = 'until site replaceAutosave title category tags toc blocks html photos'.split(' ')
+const STEPS = ['compose', 'preview', 'save', 'publish']
+const KEYS =
+  'until visibility thumbnail topic comments site replaceAutosave title category tags toc blocks html photos'.split(
+    ' ',
+  )
 
 function read(input, folder) {
   const unknown = Object.keys(input).filter((k) => !KEYS.includes(k))
@@ -24,7 +29,14 @@ function read(input, folder) {
     !unknown.length,
     '모르는 항목: ' + unknown.join(', ') + '. 쓸 수 있는 항목: ' + KEYS.join(', '),
   )
-  check(STEPS.includes(input.until), 'until은 compose, preview, save 중 하나입니다')
+  check(STEPS.includes(input.until), 'until은 compose, preview, save, publish 중 하나입니다')
+  check(
+    input.visibility === undefined ||
+      (input.until === 'publish' && ['private', 'public'].includes(input.visibility)),
+    'visibility는 publish에서만 쓰며 private 또는 public입니다',
+  )
+  for (const k of ['thumbnail', 'topic', 'comments'])
+    check(input[k] === undefined || input.until === 'publish', k + '는 publish에서만 씁니다')
   check(!input.blocks !== !input.html, 'blocks와 html 중 하나만 쓰세요')
   check(
     !input.blocks || !input.photos,
@@ -162,6 +174,12 @@ async function write(input, path) {
     return { ok: true, done: '원고만 만들었습니다', title, file }
   }
   const site = origin(input.site)
+  if (input.until === 'publish') {
+    await allowed(site, 'publish')
+    if (typeof input.thumbnail === 'string')
+      input.thumbnail = resolve(dirname(path), local(input.thumbnail))
+    await checkOptions(input)
+  }
   return alone(site, () => enterAndSave(site, input, draft, hash(path + '\n' + title)))
 }
 async function enterAndSave(site, input, draft, name) {
@@ -178,16 +196,24 @@ async function enterAndSave(site, input, draft, name) {
   const consent = input.replaceAutosave === true ? last?.consumed !== name : input.replaceAutosave
   const mine = () => ({ from, to: Date.now(), ...W.written() })
   const note = (result, text) => (result.warnings = [...(result.warnings ?? []), text])
+  const publishing = input.until === 'publish'
   let result,
     agreed = last?.agreed ?? null
   try {
+    // Running a publish job again after an unclear result must not post the same thing twice.
+    if (publishing && (await sameTitle(task, site, title)).length)
+      throw failure('같은 제목의 글이 이미 있습니다. 발행하지 않았습니다', 'ALREADY_POSTED')
     const { autosave } = await enter(task, W, site, consent, last)
     agreed = autosave ?? agreed
-    const ticket = await W.stage(draft)
+    const ticket = await W.stage(draft, { repeat: publishing })
     const checked = await W.review(ticket)
     result = { ok: true, done: '미리보기까지 확인했습니다. 저장하지 않았습니다', title }
     if (input.until === 'save') result = await saveOnce(task, site, W, ticket, checked, mine)
-    if (checked.warnings.length) result.warnings = checked.warnings
+    if (publishing)
+      result = await publishOnce(task, site, W, ticket, checked, input)
+    if (publishing && result.ok && ticket.same)
+      note(result, '임시저장함에 같은 제목의 초안이 남아 있습니다')
+    for (const text of checked.warnings) note(result, text)
     if (autosave && consent)
       note(result, autosave + '에 자동저장되어 있던 글은 새 글로 바뀌었거나 곧 바뀝니다')
   } catch (e) {
@@ -209,6 +235,67 @@ async function enterAndSave(site, input, draft, name) {
       .catch((e) => note(result, '작업 탭을 닫지 못했습니다: ' + e.message))
   else result.space = task.spaceId
   return result
+}
+// Search finds old posts but lags a few seconds behind. The first page shows new ones at once.
+async function sameTitle(task, site, title, { fresh = false } = {}) {
+  const p = await task.newPage()
+  try {
+    const found = new Map()
+    for (let attempt = 0; ; attempt++) {
+      const lists = [await reader.list(p, site, 'posts')]
+      if (!fresh) lists.push(await reader.list(p, site, 'posts', { query: title }))
+      check(!lists[1]?.next, '같은 제목의 글이 있는지 목록에서 다 확인하지 못했습니다')
+      for (const x of lists.flatMap((l) => l.rows)) if (x.title === title) found.set(x.id, x)
+      if (!fresh || found.size || attempt === 3) return [...found.values()]
+      await new Promise((r) => setTimeout(r, 3000))
+    }
+  } finally {
+    await p.close().catch(() => {})
+  }
+}
+const SHOWN = { private: '비공개', public: '공개' }
+async function publishOnce(task, site, W, ticket, checked, options) {
+  const { title } = ticket
+  const { visibility = 'private' } = options
+  let reason = null,
+    panel = null
+  const { html } = await W.content()
+  try {
+    ;({ panel } = await W.publish(ticket, checked, visibility, options))
+  } catch (e) {
+    // Any other error came before the button was pressed.
+    if (e.code !== 'PUBLISH_UNCERTAIN') throw e
+    reason = e.message
+    panel = e.panel
+  }
+  const result = { title, visibility }
+  try {
+    const found = await sameTitle(task, site, title, { fresh: true })
+    check(found.length === 1, '글 목록에 같은 제목의 글이 ' + found.length + '건 있습니다')
+    const [{ id, visibility: shown }] = found
+    Object.assign(result, { id, url: site + '/' + id })
+    check(shown === SHOWN[visibility], '공개 범위가 다르게 표시됩니다: ' + shown)
+    const { category, tags } = checked.expected
+    const p = await task.newPage()
+    check(
+      await confirmPost(p, site, id, { title, category, tags, html, panel }),
+      '발행된 글이 원고와 다릅니다',
+    )
+    return {
+      ok: true,
+      done: SHOWN[visibility] + '로 발행하고 원고와 같은 것을 확인했습니다',
+      ...result,
+    }
+  } catch (e) {
+    return {
+      ok: false,
+      code: 'PUBLISHED_UNVERIFIED',
+      message:
+        '발행 버튼을 한 번 눌렀지만 결과를 확인하지 못했습니다. 다시 실행하지 말고 글 목록을 확인하세요. 원인: ' +
+        [reason, e.message].filter(Boolean).join(' / '),
+      ...result,
+    }
+  }
 }
 async function saveOnce(task, site, W, ticket, checked, mine) {
   const { title } = ticket
@@ -268,7 +355,7 @@ async function report(work) {
 async function reading(name, work) {
   const task = await globalThis.taskSpace('Tistory: ' + name)
   try {
-    return await work(await task.newPage())
+    return await work(await task.newPage(), task)
   } finally {
     await task.finish({ keep: [] }).catch(() => {})
   }
@@ -278,6 +365,7 @@ async function reading(name, work) {
 const FILTERS = ['query', 'since', 'before', 'tag', 'category', 'id', 'source', 'limit', 'history']
 const text = async (file) =>
   file === undefined ? undefined : (await readFile(file, 'utf8')).replace(/^\ufeff/, '')
+const EDITABLE = ['title', 'category', 'tags', 'thumbnail', 'topic', 'comments']
 const TASKS = {
   // Titles of the saved drafts. The autosave stays as it is.
   drafts: [
@@ -305,6 +393,47 @@ const TASKS = {
         }))
         return { total, next, posts }
       }),
+  ],
+  // Without confirm, show what would change and keep a copy of the post. With it, change it.
+  edit: [
+    ['site', 'id', 'replace', ...EDITABLE, 'confirm', 'folder'],
+    async ({ site, id, replace, confirm, folder, ...wish }) => {
+      site = origin(site)
+      await allowed(site, 'edit')
+      return alone(site, () =>
+        reading('글 수정 ' + id, async (p, task) => {
+          const plan = await planEdit(p, site, id, { replace, ...wish })
+          const { title, category, tags, html } = plan.original
+          const shared = { title, url: site + '/' + id, changes: plan.changes }
+          shared.backup = await keepBoth(
+            join(folder, 'post-' + id + '-backup.json'),
+            JSON.stringify({ site, id: String(id), title, category, tags, html: stable(html) }, null, 1),
+          )
+          if (confirm === undefined)
+            return {
+              done: '아직 바꾸지 않았습니다. changes를 사용자에게 보여 주고 동의를 받으세요',
+              ...shared,
+              confirm: plan.code,
+            }
+          if (confirm !== plan.code)
+            throw failure(
+              '확인을 받은 뒤 글이나 바꿀 내용이 달라졌습니다. confirm 없이 다시 실행해 새로 확인받으세요',
+              'CONFIRM_AGAIN',
+            )
+          const { wanted, notes } = await applyEdit(p, site, plan, replace)
+          if (notes.length) shared.warnings = notes
+          const check = await task.newPage()
+          if (await confirmPost(check, site, id, wanted).catch(() => false))
+            return { done: '글을 수정하고 바뀐 내용을 확인했습니다', ...shared }
+          throw failure(
+            '수정 버튼을 한 번 눌렀지만 결과를 확인하지 못했습니다. 다시 실행하지 말고 글을 직접 확인하세요. 원본은 ' +
+              shared.backup +
+              '에 있습니다',
+            'EDITED_UNVERIFIED',
+          )
+        }),
+      )
+    },
   ],
   // Append up to five public posts to a JSONL file. Posts already in it are skipped.
   collect: [
@@ -369,6 +498,7 @@ async function run(path) {
   const input = JSON.parse(await text(path))
   if (input.do === undefined) return write(input, path)
   const { do: name, ...options } = input
+  check(options.folder === undefined, '모르는 항목: folder')
   check(
     Object.hasOwn(TASKS, name),
     '모르는 작업: ' + name + '. 쓸 수 있는 작업: ' + Object.keys(TASKS).join(', '),
@@ -377,12 +507,14 @@ async function run(path) {
   const unknown = Object.keys(options).filter((k) => !fields.includes(k))
   check(
     !unknown.length,
-    '모르는 항목: ' + unknown.join(', ') + '. 쓸 수 있는 항목: ' + fields.join(', '),
+    '모르는 항목: ' + unknown.join(', ') + '. 쓸 수 있는 항목: ' + fields.filter((k) => k !== 'folder').join(', '),
   )
   check(options[fields[0]] !== undefined, '빠진 항목: ' + fields[0])
   const here = (x) => resolve(dirname(path), local(String(x)))
   for (const k of PATHS) if (options[k] !== undefined) options[k] = here(options[k])
   if (Array.isArray(options.files)) options.files = options.files.map(here)
+  if (typeof options.thumbnail === 'string') options.thumbnail = here(options.thumbnail)
+  if (fields.includes('folder')) options.folder = dirname(path)
   return { ok: true, ...(await work(options)) }
 }
 

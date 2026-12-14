@@ -1,0 +1,318 @@
+/** Publishing and editing live posts. Off until the user switches it on for a blog. */
+import { readFile, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import {
+  addTags,
+  click,
+  cm,
+  failure,
+  hash,
+  metadata,
+  origin,
+  pickCategory,
+  removeTag,
+  requireThat as check,
+} from './common.mjs'
+import { rewrite, safeName, sameTags, stable } from './draft.mjs'
+import { outline } from './layout.mjs'
+import { showPreview } from './preview.mjs'
+import { post } from './reader.mjs'
+
+const NAME = '.tistory-via-ego.json'
+const SWITCH = { publish: '발행', edit: '기존 글 수정' }
+/** The user writes this file. Nothing in the skill creates or changes it. */
+export async function allowed(site, what) {
+  const text = await readFile(join(homedir(), NAME), 'utf8').catch(() => null)
+  let settings = {}
+  try {
+    settings = JSON.parse((text ?? '{}').replace(/^\ufeff/, ''))
+  } catch {
+    throw failure('설정 파일의 JSON 형식이 잘못됐습니다: ~/' + NAME, 'SWITCHED_OFF')
+  }
+  const own = Object.entries(settings ?? {}).find(([k]) => URL.canParse(k) && origin(k) === site)
+  if (own?.[1]?.[what] !== true)
+    throw failure(
+      SWITCH[what] +
+        ' 기능이 꺼져 있습니다. 쓰려면 사용자가 홈 폴더의 ' +
+        NAME +
+        ' 파일에서 이 블로그의 "' +
+        what +
+        '"를 직접 true로 바꿔야 합니다',
+      'SWITCHED_OFF',
+    )
+}
+
+// What the final button says is the last word on what it will do.
+const BUTTON = { public: '공개 발행', private: '비공개 저장' }
+const RADIO = { public: 'open20', private: 'open0' }
+const panel = (p) =>
+  p.evaluate(() => ({
+    chosen: [...document.querySelectorAll('input[type=radio]')]
+      .filter((x) => x.checked && /^open\d+$/.test(x.id))
+      .map((x) => x.id)
+      .join(),
+    button: document.querySelector('#publish-btn')?.innerText.trim(),
+    date: document.querySelector('.btn_date.on')?.innerText.trim(),
+  }))
+const bare = (s) => s.trim().replace(/^-\s*/, '')
+// The rest of the panel. The thumbnail is known by the two path segments every upload keeps.
+const READ_PANEL = () => {
+  const menus = [...document.querySelectorAll('.select_btn')]
+    .filter((x) => x.offsetWidth)
+    .map((x) => x.querySelector('.mce-txt').innerText.trim())
+  const comments = menus.find((s) => /^댓글 (?:비)?허용$/.test(s))
+  const style = document.querySelector('.box_thumb .thumb_g')?.getAttribute('style') ?? ''
+  let address = style
+  try {
+    address = decodeURIComponent(style)
+  } catch {}
+  return {
+    comments: comments ? comments === '댓글 허용' : null,
+    topic: menus.find((s) => s !== comments)?.replace(/^-\s*/, '') ?? null,
+    // Tistory lets only public posts choose a topic.
+    topicLocked: [...document.querySelectorAll('.select_btn')].some(
+      (x) => x.offsetWidth && x.disabled && !/^댓글/.test(x.innerText.trim()),
+    ),
+    thumbnail: /\/dna\/([^/]+\/[^/]+)\//.exec(address)?.[1] ?? null,
+  }
+}
+export const readPanel = (p) => p.evaluate(READ_PANEL)
+export async function checkOptions({ thumbnail, topic, comments }) {
+  check(topic === undefined || safeName(topic), 'topic은 홈주제 이름입니다')
+  check(comments === undefined || typeof comments === 'boolean', 'comments는 true 또는 false입니다')
+  check(
+    thumbnail === undefined || thumbnail === false || typeof thumbnail === 'string',
+    'thumbnail은 사진 파일 경로입니다. 썸네일을 없애려면 false로 쓰세요',
+  )
+  if (!thumbnail) return
+  check(/\.(?:png|webp|gif|jpe?g)$/i.test(thumbnail), '썸네일 사진 형식 확인')
+  const found = await stat(thumbnail).catch(() => null)
+  check(found?.isFile(), '썸네일 파일을 찾을 수 없습니다: ' + thumbnail)
+}
+async function pickMenu(p, comments, label) {
+  const mark = (selector) =>
+    p.evaluate(
+      ({ selector, comments, label }) => {
+        document.querySelector('#tc-menu')?.removeAttribute('id')
+        const text = (x) => x.innerText.trim().replace(/^-\s*/, '')
+        const all = [...document.querySelectorAll(selector)].filter((x) =>
+          selector === '.select_btn'
+            ? x.offsetWidth &&
+              /^댓글 (?:비)?허용$/.test(x.querySelector('.mce-txt').innerText.trim()) === comments
+            : x.offsetWidth && !x.classList.contains('disabled') && text(x) === label,
+        )
+        if (all.length === 1) all[0].id = 'tc-menu'
+        return all.length === 1
+      },
+      { selector, comments, label },
+    )
+  check(await mark('.select_btn'), '발행 화면에서 선택 칸을 찾을 수 없습니다')
+  await click(p, '#tc-menu', '선택 목록 열기')
+  check(await mark('[role=menuitem]'), '고를 수 없는 항목입니다: ' + label)
+  await click(p, '#tc-menu', '항목 선택')
+}
+const checkTopic = (panel, topic) =>
+  check(
+    topic === undefined || panel.topic === bare(topic) || !panel.topicLocked,
+    '비공개 글은 홈주제를 바꿀 수 없습니다. 공개한 뒤에 바꾸세요',
+  )
+/** Fill what was asked for and leave the rest alone. Returns how those fields now stand. */
+export async function fillPanel(p, { thumbnail, topic, comments }) {
+  const before = await readPanel(p)
+  checkTopic(before, topic)
+  if (comments !== undefined && before.comments !== comments)
+    await pickMenu(p, true, comments ? '댓글 허용' : '댓글 비허용')
+  if (topic !== undefined && before.topic !== bare(topic)) await pickMenu(p, false, bare(topic))
+  if (thumbnail !== undefined) {
+    if (before.thumbnail) await click(p, '.box_thumb .ico_delete', '썸네일 비우기')
+    await p.waitForSelector('.inner_box input[type=file]', { timeout: 5000 })
+    if (thumbnail) {
+      await p.setInputFiles('.inner_box input[type=file]', [thumbnail])
+      await p.waitForSelector('.box_thumb .thumb_g', { timeout: 45000 })
+    }
+  }
+  const now = await readPanel(p)
+  check(
+    (comments === undefined || now.comments === comments) &&
+      (topic === undefined || now.topic === bare(topic)) &&
+      (thumbnail === undefined ||
+        (thumbnail ? now.thumbnail && now.thumbnail !== before.thumbnail : !now.thumbnail)),
+    '썸네일, 홈주제, 댓글 설정이 요청대로 바뀌지 않았습니다',
+  )
+  const asked = { thumbnail, topic, comments }
+  return Object.fromEntries(Object.entries(now).filter(([k]) => asked[k] !== undefined))
+}
+export async function openPanel(p) {
+  await click(p, '#publish-layer-btn', '발행 정보 열기')
+  await p.waitForSelector('#publish-btn', { timeout: 8000 })
+}
+export async function choose(p, visibility) {
+  check(Object.hasOwn(BUTTON, visibility), 'visibility는 private 또는 public입니다')
+  if ((await panel(p)).chosen !== RADIO[visibility])
+    await click(p, '#' + RADIO[visibility], '공개 범위 선택')
+  // The button follows the choice a moment later. A private post has no date to choose.
+  for (const end = Date.now() + 5000; ; await new Promise((x) => setTimeout(x, 100))) {
+    const now = await panel(p)
+    const date = visibility === 'public' ? now.date === '현재' : !now.date
+    if (now.chosen === RADIO[visibility] && now.button === BUTTON[visibility] && date) return
+    check(
+      Date.now() < end,
+      '발행 화면의 공개 범위나 발행일이 요청과 다릅니다. 발행하지 않았습니다',
+    )
+  }
+}
+// One press. Leaving the editor is the only sign that the blog accepted it.
+export async function press(p, visibility) {
+  try {
+    const r = await click(p, '#publish-btn', BUTTON[visibility] + ' 한 번 실행', { dialog: true })
+    check(!r.dialog, '안내 창이 열렸습니다: ' + r.dialog?.message)
+    for (const end = Date.now() + 20000; ; await new Promise((x) => setTimeout(x, 300))) {
+      const path = new URL(await p.url()).pathname
+      if (!path.startsWith('/manage/newpost')) return
+      check(Date.now() < end, '편집 화면이 닫히지 않았습니다')
+    }
+  } catch (e) {
+    throw failure(
+      '발행 버튼을 한 번 눌렀지만 결과를 확인하지 못했습니다. 다시 실행하지 말고 글 목록을 확인하세요. 원인: ' +
+        e.message,
+      'PUBLISH_UNCERTAIN',
+    )
+  }
+}
+
+const digest = async (p, html) => {
+  const { items, comparable } = await p.evaluate(outline, { html, links: true })
+  return comparable ? hash(items) : hash(stable(html))
+}
+/** Read a post back from its edit screen and compare it with what was meant to be there. */
+export async function confirmPost(p, site, id, wanted) {
+  const found = await post(p, site, id, 'editor')
+  const same =
+    found.title === wanted.title &&
+    found.category === wanted.category &&
+    sameTags(found.tags, wanted.tags) &&
+    (await digest(p, found.html)) === (await digest(p, wanted.html))
+  if (!same || !Object.keys(wanted.panel ?? {}).length) return same
+  const shown = await peek(p)
+  return Object.keys(wanted.panel).every((k) => shown[k] === wanted.panel[k])
+}
+// Opening the panel and cancelling it changes nothing.
+async function peek(p) {
+  await openPanel(p)
+  const shown = await readPanel(p)
+  await click(p, '#unpublish-btn', '발행 정보 닫기')
+  return shown
+}
+
+const INFO = { title: '제목', category: '분류', tags: '태그' }
+const PANEL = { thumbnail: '썸네일', topic: '홈주제', comments: '댓글 허용' }
+/** Load a published post and work out the change. Nothing is typed. */
+export async function planEdit(p, site, id, { replace, ...wish }) {
+  check(replace || Object.values(wish).some((x) => x !== undefined), '바꿀 내용을 적으세요')
+  check(wish.title === undefined || safeName(wish.title), 'title은 한 줄로 쓰세요')
+  check(wish.category === undefined || safeName(wish.category), 'category 확인')
+  check(
+    wish.tags === undefined ||
+      (Array.isArray(wish.tags) &&
+        wish.tags.length <= 10 &&
+        new Set(wish.tags).size === wish.tags.length &&
+        wish.tags.every((s) => safeName(s) && !/[#,]/.test(s))),
+    'tags는 남길 태그 전체를 중복 없이 10개까지 적습니다',
+  )
+  await checkOptions(wish)
+  const original = await post(p, site, id, 'editor')
+  const next = replace ? rewrite(original.html, replace) : { html: original.html, changes: [] }
+  const changes = [...next.changes]
+  // Tistory gives a post the default topic of its new category, so a move needs the panel too.
+  const panelToo = [...Object.keys(PANEL), 'category'].some((k) => wish[k] !== undefined)
+  original.panel = panelToo ? await peek(p) : null
+  if (panelToo) checkTopic(original.panel, wish.topic)
+  const add = (item, before, after) => {
+    if (JSON.stringify(before) !== JSON.stringify(after)) changes.push({ item, before, after })
+  }
+  for (const k of Object.keys(INFO)) if (wish[k] !== undefined) add(INFO[k], original[k], wish[k])
+  for (const k of ['topic', 'comments'])
+    if (wish[k] !== undefined) add(PANEL[k], original.panel[k], k === 'topic' ? bare(wish[k]) : wish[k])
+  const picture = wish.thumbnail ? hash(await readFile(wish.thumbnail)) : null
+  if (wish.thumbnail !== undefined)
+    add(PANEL.thumbnail, original.panel.thumbnail ? '지금 사진' : '없음', wish.thumbnail || '없음')
+  check(changes.length, '이미 그렇게 되어 있습니다. 바꿀 것이 없습니다')
+  // The code stands for this post in this state and this exact change.
+  const { title, category, tags } = original
+  const code = hash(
+    JSON.stringify([stable(original.html), title, category, tags, original.panel]) +
+      JSON.stringify([stable(next.html), wish, picture]),
+  ).slice(0, 8)
+  return { original, html: next.html, changes, code, wish, replaced: next.changes }
+}
+/** Apply a planned edit in the tab that planEdit() left open. Returns what should be there now. */
+export async function applyEdit(p, site, { original, html, wish, replaced }, replace) {
+  const { title } = original
+  check((await cm(p)) === original.html, '편집기 내용이 읽은 글과 다릅니다')
+  if (replace) await replaceWords(p, site, title, html, replaced, replace)
+  if (wish.title !== undefined) await p.fill('textarea.textarea_tit', wish.title)
+  let { category } = original
+  if (wish.category !== undefined && wish.category !== category)
+    category = await pickCategory(p, wish.category)
+  const tags = wish.tags ?? original.tags
+  for (const name of original.tags.filter((x) => !tags.includes(x))) await removeTag(p, name)
+  await addTags(
+    p,
+    tags.filter((x) => !original.tags.includes(x)),
+  )
+  const wanted = { title: wish.title ?? title, category, tags, html }
+  const m = await metadata(p)
+  check(
+    m.title === wanted.title && m.category === category && sameTags(m.tags, tags),
+    '제목, 분류, 태그가 요청과 다릅니다. 반영하지 않았습니다',
+  )
+  await openPanel(p)
+  const notes = []
+  if (original.panel) {
+    const { topic } = original.panel
+    const moved = await readPanel(p)
+    const keep = wish.topic === undefined && moved.topic !== topic
+    if (keep && moved.topicLocked)
+      notes.push(
+        '분류를 바꾸면서 티스토리가 홈주제도 바꿨습니다: ' + topic + ' → ' + moved.topic,
+      )
+    wanted.panel = await fillPanel(p, keep && !moved.topicLocked ? { ...wish, topic } : wish)
+  }
+  const now = await panel(p)
+  const visibility = Object.keys(RADIO).find((k) => RADIO[k] === now.chosen)
+  check(
+    visibility &&
+      now.button === BUTTON[visibility] &&
+      (/^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(now.date) || (visibility === 'private' && !now.date)),
+    '공개 범위나 원래 발행일이 유지되지 않습니다. 반영하지 않았습니다',
+  )
+  check((await cm(p)) === html, '반영 직전 본문 변경')
+  await press(p, visibility)
+  return { wanted, notes }
+}
+async function replaceWords(p, site, title, html, changes, replace) {
+  const views = async () => [
+    await showPreview(p, site, title),
+    await showPreview(p, site, title, { mobile: true }),
+  ]
+  const before = await views()
+  await click(p, '.cm-s-tistory-html', 'HTML 본문 선택')
+  await p.keyboard.press(process.platform === 'darwin' ? 'Meta+a' : 'Control+a')
+  await p.keyboard.paste(html)
+  check((await cm(p)) === html, '붙여넣기 결과 불일치')
+  const after = await views()
+  // An old post may already differ from its preview. Expect the same page with only these words
+  // changed.
+  const text = (s) =>
+    JSON.stringify(s.normalize('NFC').replace(/[\s\u200b\ufeff]/g, '')).slice(1, -1)
+  const expected = (flow) =>
+    replace.reduce((s, x) => s.replaceAll(text(x.from), () => text(x.to)), flow)
+  const count = (s, x) => s.split(text(x.from)).length - 1
+  const exact = replace.every((x, i) => before.every((v) => count(v.flow, x) === changes[i].places))
+  for (const [i, view] of after.entries())
+    check(
+      view.flowMatches || (exact && expected(before[i].flow) === view.flow),
+      '미리보기에서 바꾸려던 부분 말고도 달라진 곳이 있습니다. 반영하지 않았습니다',
+    )
+}
