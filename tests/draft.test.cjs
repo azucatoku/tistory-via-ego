@@ -18,6 +18,7 @@ const {
 } = require(root + 'draft.mjs')
 const { imageKeys } = require(root + 'images.mjs')
 const { writer } = require(root + 'writer.mjs')
+const { showPreview } = require(root + 'preview.mjs')
 const { post, collect } = require(root + 'reader.mjs')
 const site = 'https://blog.example.invalid'
 const draft = compose({
@@ -38,12 +39,20 @@ test('compose escapes text, preserves line breaks and separates the title', () =
     { title: ' ' },
     { title: '가\n나' },
     { tags: ['가', '가'] },
+    { tags: ['Codex', 'codex'] },
     { tags: ['#시작'] },
     { html: '[##_File|old|_##]' },
   ]) {
     assert.throws(() => validateDraft({ ...draft, ...override }))
   }
   assert.throws(() => compose({ title: '글', blocks: [{ list: [] }] }))
+})
+test('an empty string is an empty line, and nothing else is', () => {
+  const line = '<p data-ke-size="size16">&nbsp;</p>'
+  const { html } = compose({ title: '글', blocks: ['가', '', '나'] })
+  assert.equal(html.split('\n')[1], line)
+  for (const blocks of [[''], ['', ''], ['가', ' '], ['가', [{ text: '' }]], [{ heading: '' }]])
+    assert.throws(() => compose({ title: '글', blocks }), undefined, JSON.stringify(blocks))
 })
 test('insert must target one position and leave attachments intact', () => {
   const src = '[##_Image|item|_##]<p>끝</p>'
@@ -102,6 +111,8 @@ test('incomplete, overloaded, or missing mobile media prevents saving', () => {
   ]) {
     assert.throws(() => checkPreviews('글', pc, { ...mobile, ...override }))
   }
+  assert.throws(() => checkPreviews('글', pc, { ...mobile, unloaded: 2 }), /모바일.*사진 2장/)
+  assert.throws(() => checkPreviews('글', { ...pc, overflow: true }, mobile), /PC 본문이 화면보다/)
   assert.throws(() => checkPreviews('글', pc, mobile, { images: 2 }))
   assert.throws(() => checkPreviews('글', pc, mobile, { files: 1 }))
 })
@@ -1062,7 +1073,7 @@ async function liveBlog(t, settings) {
         html,
         visibility,
         category: label().textContent,
-        tags: tagsNow(),
+        tags: b.retag ? tagsNow().map(b.retag) : tagsNow(),
         panel: { ...panel, ...b.settle },
       }
       if (b.dropped) throw Error('no answer')
@@ -1294,6 +1305,30 @@ test('a mobile page that arrives late is the one that is read', async (t) => {
   }
   await assert.rejects(w.review(ticket), /모바일 미리보기 본문 불일치/)
 })
+test('a photo that fails to appear once is asked for again', async (t) => {
+  for (const [broken, left] of [
+    [1, 0],
+    [2, 1],
+  ]) {
+    const p = page(t)
+    p.html = '<p>글</p><img src="https://img.example.invalid/a.png" alt="잎">'
+    p.d.querySelector('textarea').value = '글'
+    const { click } = p
+    let opened = 0
+    p.click = async (s) => {
+      const r = await click(s)
+      if (s !== '#preview-btn') return r
+      opened++
+      const img = p.d.querySelector('[srcdoc]').contentDocument.querySelector('img')
+      Object.defineProperties(img, {
+        complete: { value: true },
+        naturalWidth: { value: opened > broken ? 100 : 0 },
+      })
+      return r
+    }
+    assert.deepEqual([(await showPreview(p, site, '글')).unloaded, opened], [left, 2])
+  }
+})
 test('two publishes of one ticket press the button once', async (t) => {
   const b = await liveBlog(t, { publish: true })
   const p = await (await globalThis.taskSpace()).newPage(),
@@ -1406,6 +1441,24 @@ test('a panel that changes before the press is not confirmed, nor left open', as
   await rm(join(b.dir, '.tistory-via-ego.json'))
   await assert.rejects(w.publish(ticket, review, 'private'), { code: 'SWITCHED_OFF' })
   assert.equal(b.presses, 0)
+})
+test('a tag kept in another letter case is the same tag', async (t) => {
+  const b = await liveBlog(t, { publish: true, edit: true })
+  b.retag = (s) => s.toLowerCase()
+  const done = await b.run({ until: 'publish', tags: ['Codex', '물'] })
+  assert.equal(done.ok, true, JSON.stringify(done))
+  const [live] = b.posts
+  assert.deepEqual(live.tags, ['codex', '물'])
+  const { job } = require(root + 'job.mjs')
+  const edit = async (more) => {
+    await writeFile(b.file, JSON.stringify({ do: 'edit', site, id: Number(live.id), ...more }))
+    return job(b.file)
+  }
+  assert.match((await edit({ tags: ['물', 'Codex'] })).message, /이미 그렇게/)
+  const tags = ['Codex', 'Ego']
+  const plan = await edit({ tags })
+  assert.equal((await edit({ tags, confirm: plan.confirm })).ok, true)
+  assert.deepEqual(live.tags, ['codex', 'ego'])
 })
 test('an unanswered publish blocks the same title for a while', async (t) => {
   const b = await liveBlog(t, { publish: true })

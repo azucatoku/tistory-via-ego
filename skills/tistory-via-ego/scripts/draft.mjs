@@ -7,7 +7,10 @@ import { confirmImages, validateAlt } from './images.mjs'
 export { hash }
 export const safeName = (s) =>
   typeof s === 'string' && s.length > 0 && s === s.trim() && !/[\r\n\0]/.test(s)
-const tagSort = (tags) => [...tags].sort()
+// Tistory may keep a tag in the letter case that was used first, so "Codex" can return as "codex".
+export const tagKey = (tag) => tag.normalize('NFC').toLowerCase()
+export const uniqueTags = (tags) => new Set(tags.map(tagKey)).size === tags.length
+const tagSort = (tags) => tags.map(tagKey).sort()
 export const sameTags = (a, b) => JSON.stringify(tagSort(a)) === JSON.stringify(tagSort(b))
 
 // A numbered empty paragraph marks where an uploaded photo belongs in the manuscript.
@@ -51,8 +54,8 @@ export function validateDraft({ title, category, tags = [], html, photos }) {
     Array.isArray(tags) &&
       tags.length <= 10 &&
       tags.every((t) => safeName(t) && !/[#,]/.test(t)) &&
-      new Set(tags).size === tags.length,
-    '태그는 중복 없이 최대 10개',
+      uniqueTags(tags),
+    '태그는 중복 없이 최대 10개입니다. 대소문자만 다른 태그는 같은 태그입니다',
   )
   check(
     typeof html === 'string' && html.trim() && !/\[##_|_##\]/.test(html),
@@ -153,7 +156,7 @@ function tableBlock({ caption, headers, rows }) {
 }
 
 export function compose({ title, category, tags = [], blocks, toc = false }) {
-  check(Array.isArray(blocks) && blocks.length, '문단이 필요합니다')
+  check(Array.isArray(blocks) && blocks.some((b) => b !== ''), '문단이 필요합니다')
   const photos = []
   // Deeper headings stay out of the contents list.
   const listed = (b) => (b.level ?? 3) <= 3
@@ -176,6 +179,8 @@ export function compose({ title, category, tags = [], blocks, toc = false }) {
     menu +
     blocks
       .map((b) => {
+        // The editor writes an empty line this way.
+        if (b === '') return '<p data-ke-size="size16">&nbsp;</p>'
         if (typeof b === 'string' || Array.isArray(b))
           return '<p data-ke-size="size16">' + inline(b) + '</p>'
         const keys = b && typeof b === 'object' ? Object.keys(b) : []
@@ -378,10 +383,13 @@ export function checkPreviews(title, desktop, mobile, { images = 0, files = 0, m
     check(x.flowMatches === true, label + ' 글·사진·영상의 순서 또는 캡션 불일치')
     check(!x.layout?.clipped, label + ' 본문이 잘렸습니다')
     check(x.images >= images && x.files >= files, label + ' 첨부 누락')
+    check(x.missing === 0, label + ' 목차가 가리키는 소제목이 없습니다')
     check(
-      x.missing === 0 && x.unloaded === 0 && x.badFiles === 0 && x.overflow === false,
-      label + ' 목차·첨부·가로 폭 확인 필요',
+      x.unloaded === 0,
+      label + ' 미리보기에 사진 ' + x.unloaded + '장이 뜨지 않았습니다. 잠시 뒤 다시 실행하세요',
     )
+    check(x.badFiles === 0, label + ' 첨부 파일의 주소가 잘못됐습니다')
+    check(x.overflow === false, label + ' 본문이 화면보다 넓습니다')
   }
   check(desktop.width > mobile.width && mobile.width < 500, '모바일 미리보기 전환 실패')
   check(
