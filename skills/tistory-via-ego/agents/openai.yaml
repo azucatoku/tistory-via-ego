@@ -1,0 +1,4 @@
+interface:
+  display_name: "Tistory via Ego"
+  short_description: "티스토리 초안과 대체텍스트를 검증하고 스킨 SEO·광고·속도를 진단합니다"
+  default_prompt: "$tistory-via-ego 메모를 티스토리용 원고와 HTML로 정리해 줘. 로컬에서 검토할 수 있게 하고 블로그에는 입력하지 마."

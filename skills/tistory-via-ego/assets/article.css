@@ -1,0 +1,41 @@
+/* Optional skin layer. Wrap only the rendered article, once. */
+.tc-article {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+}
+.tc-article :where(figure, img, video, iframe, svg, canvas) {
+  box-sizing: border-box;
+  max-inline-size: 100%;
+}
+.tc-article :where(img, video) { height: auto; }
+.tc-article figure { margin-inline: 0; }
+.tc-article :where(h2, h3, h4, h5, h6, [id]) {
+  scroll-margin-block-start: var(--tc-header-offset, 5rem);
+}
+.tc-article :where(a[href]) {
+  text-decoration: underline;
+  text-underline-offset: .18em;
+}
+.tc-article :where(a, button, summary, [tabindex]):focus-visible {
+  outline: 3px solid currentColor;
+  outline-offset: 3px;
+}
+.tc-article :where(pre, .tc-scroll) {
+  box-sizing: border-box;
+  max-inline-size: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+}
+.tc-article table { border-collapse: collapse; max-width: 100%; }
+.tc-article :where(td, th) { vertical-align: top; padding: .35em .6em; }
+.tc-article :where(blockquote, pre) { margin-inline: 0; }
+.tc-article :where(ul, ol) { padding-inline-start: 1.5em; }
+@media (prefers-reduced-motion: reduce) {
+  .tc-article, .tc-article * { scroll-behavior: auto; }
+}
+@media print {
+  .tc-article :where(pre, .tc-scroll) { overflow: visible; white-space: pre-wrap; }
+  .tc-article :where(figure, tr) { break-inside: avoid; }
+}
