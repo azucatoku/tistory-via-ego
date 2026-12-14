@@ -117,6 +117,55 @@ export async function changeMode(p, name) {
     { timeout: 5000 },
   )
 }
+// The next two work on a new post and on a published one. The caller checks the screen first.
+export async function pickCategory(p, name) {
+  await click(p, '#category-btn', '카테고리 목록 열기')
+  const all = await p.evaluate(() =>
+    [...document.querySelectorAll('[role=option]')].map((x) => ({
+      id: x.id,
+      name: x.innerText.trim().replace(/^-\s*/, ''),
+    })),
+  )
+  // A hidden category carries a suffix that people leave out when they name it.
+  const exact = all.filter((x) => x.name === name)
+  const found = exact.length ? exact : all.filter((x) => x.name === name + ' (비공개)')
+  const near = all.filter((x) => x.name.includes(name) || name.includes(x.name))
+  requireThat(
+    found.length === 1 && /^category-item-[-\d]+$/.test(found[0].id),
+    '카테고리 없음 또는 중복: ' +
+      name +
+      '. 고를 수 있는 이름: ' +
+      (near.length ? near : all)
+        .slice(0, 12)
+        .map((x) => x.name)
+        .join(', '),
+  )
+  await click(p, '#' + found[0].id, '지정 카테고리 선택')
+  const { category } = await metadata(p)
+  requireThat(
+    category.replace(/\s*\(비공개\)$/, '') === name.replace(/\s*\(비공개\)$/, ''),
+    '카테고리 대조 필요',
+  )
+  return category
+}
+export async function addTags(p, names) {
+  for (const name of names) {
+    await p.fill('input[name=tagText]', name)
+    await p.press('input[name=tagText]', 'Enter')
+  }
+}
+export async function removeTag(p, name) {
+  const found = await p.evaluate((name) => {
+    document.querySelector('#tc-remove-tag')?.removeAttribute('id')
+    const all = [...document.querySelectorAll('a.btn_delete')].filter(
+      (x) => x.textContent.trim() === name + ' 태그 삭제',
+    )
+    if (all.length === 1) all[0].id = 'tc-remove-tag'
+    return all.length
+  }, name)
+  requireThat(found === 1, '지울 태그를 찾을 수 없습니다: ' + name)
+  await click(p, '#tc-remove-tag', '태그 삭제')
+}
 export const metadata = (p) =>
   p.evaluate(() => ({
     title: document.querySelector('textarea.textarea_tit')?.value,

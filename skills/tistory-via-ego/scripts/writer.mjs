@@ -3,6 +3,7 @@ import {
   route,
   origin,
   requireThat as check,
+  addTags,
   changeMode,
   click,
   cm,
@@ -12,6 +13,7 @@ import {
   dialogFailure,
   failure,
   pendingDialog,
+  pickCategory,
   READY,
 } from './common.mjs'
 import {
@@ -27,7 +29,9 @@ import {
   checkPreviews,
 } from './draft.mjs'
 import { imageKeys, confirmImages, decorative, validateAlt, setImageAlt } from './images.mjs'
-import { measure, outline } from './layout.mjs'
+import { outline } from './layout.mjs'
+import { showPreview } from './preview.mjs'
+import { allowed, choose, closePanel, fillPanel, openPanel, press } from './publish.mjs'
 import { basename, isAbsolute } from 'node:path'
 import { stat } from 'node:fs/promises'
 const timeout = { timeout: 8000 }
@@ -248,7 +252,8 @@ export function writer(p, site, session = null) {
     )
     return guard(loadTitle)
   }
-  async function begin(title) {
+  // repeat allows a saved draft of the same title, for publishing what was saved before.
+  async function begin(title, { repeat = false } = {}) {
     check(safeName(title), '한 줄 제목 필요')
     await blank()
     const state = await role()
@@ -256,7 +261,7 @@ export function writer(p, site, session = null) {
     check(state === 'write', '새 탭에서 open()을 먼저 실행하세요')
     const list = await drafts()
     check(
-      list.complete && list.total < 100 && !list.rows.some((r) => r.title === title),
+      list.complete && list.total < 100 && (repeat || !list.rows.some((r) => r.title === title)),
       '중복 제목 또는 미확인 목록',
     )
     await blank()
@@ -267,6 +272,7 @@ export function writer(p, site, session = null) {
       site,
       title,
       before: list.total,
+      same: list.rows.filter((r) => r.title === title).length,
       documentId: await documentId(),
       images: 0,
       files: 0,
@@ -278,23 +284,9 @@ export function writer(p, site, session = null) {
   async function category(title, name) {
     await editing(title)
     check(safeName(name), '실제 카테고리 이름이 필요합니다')
-    await click(p, '#category-btn', '카테고리 목록 열기')
-    const cat = await p.evaluate(
-      (name) =>
-        [...document.querySelectorAll('[role=option]')]
-          .filter((x) => x.innerText.trim().replace(/^-\s*/, '') === name)
-          .map((x) => x.id),
-      name,
-    )
-    check(cat.length === 1 && /^category-item-[-\d]+$/.test(cat[0]), '카테고리 없음 또는 중복')
-    await click(p, '#' + cat[0], '지정 카테고리 선택')
-    const m = await guard(title)
-    check(
-      m.category === name || m.category === name.replace(/\s*\(비공개\)$/, ''),
-      '카테고리 대조 필요',
-    )
-    active.category = m.category
-    return m.category
+    active.category = await pickCategory(p, name)
+    await guard(title)
+    return active.category
   }
   async function tags(title, names) {
     const m = await editing(title)
@@ -304,10 +296,10 @@ export function writer(p, site, session = null) {
     )
     const result = [...new Set([...m.tags, ...names])]
     check(result.length <= 10, '태그 개수 초과')
-    for (const name of result.filter((s) => !m.tags.includes(s))) {
-      await p.fill('input[name=tagText]', name)
-      await p.press('input[name=tagText]', 'Enter')
-    }
+    await addTags(
+      p,
+      result.filter((s) => !m.tags.includes(s)),
+    )
     const after = await guard(title)
     check(sameTags(after.tags, result), '태그 대조 실패')
     active.tags = after.tags
@@ -394,13 +386,13 @@ export function writer(p, site, session = null) {
     )
     return originals
   }
-  async function stage(draft) {
+  async function stage(draft, options) {
     validateDraft(draft)
     const photos = draft.photos ?? []
     await localFiles(photos.map((x) => x.file))
     await blank()
     await inspect(draft.html)
-    const ticket = await begin(draft.title)
+    const ticket = await begin(draft.title, options)
     try {
       if (draft.category) await category(draft.title, draft.category)
       if (draft.tags?.length) await tags(draft.title, draft.tags)
@@ -646,109 +638,10 @@ export function writer(p, site, session = null) {
     check((await count()) === before + 1, '그룹 변경을 직접 확인하세요')
     return before + 1
   }
-  async function preview(title, { mobile = false } = {}) {
+  async function preview(title, options) {
     await guard(title)
-    await click(p, '#preview-btn', '스킨 미리보기')
-    await p.waitForFunction(
-      (t) => {
-        const d = document.querySelector('iframe[srcdoc]')?.contentDocument
-        return d?.title?.includes(t) && d.body && d.readyState !== 'loading'
-      },
-      title,
-      { timeout: 16000 },
-    )
-    if (mobile) {
-      await click(p, 'loc=role:button[name="Mobile"]', '모바일 화면 선택')
-      await click(p, 'text="아이폰 X"', '모바일 크기 확인')
-      await p.waitForFunction(
-        () => document.querySelector('iframe[srcdoc]').offsetWidth < 500,
-        undefined,
-        timeout,
-      )
-    }
-    const inspectPreview = () =>
-      p.evaluate(() => {
-        const f = document.querySelector('iframe[srcdoc]'),
-          d = f.contentDocument
-        const root =
-          d.querySelector('.contents_style') || d.querySelector('.entry-content,.article-view')
-        if (!root) throw Error('스킨 본문 영역 확인 필요')
-        const imgs = [...root.querySelectorAll('img')]
-        // Compare locally in the page. Return a boolean, never the rendered article.
-        const source = document.querySelector('.cm-s-tistory-html')?.CodeMirror?.getValue()
-        const original = document.createElement('template')
-        const tokens = /\[##_[\s\S]*?_##\]/g
-        original.innerHTML = (source || '').replace(tokens, '')
-        const normalize = (s) => s.normalize('NFC').replace(/[\s\u200b\ufeff]/g, '')
-        let rendered = root.innerText
-        if (source?.match(tokens)) {
-          // Tistory generates labels, captions and file sizes for these tokens.
-          const clone = root.cloneNode(true)
-          clone
-            .querySelectorAll(
-              'script,style,noscript,template,figure.imageblock,figure.imagegridblock,figure.imageslideblock,.fileblock,figure[data-ke-type],figure.og-block',
-            )
-            .forEach((x) => x.remove())
-          rendered = clone.textContent
-        }
-        const textMatches =
-          !!source && normalize(original.content.textContent) === normalize(rendered)
-        return {
-          title: d.title,
-          width: f.offsetWidth,
-          textLength: root.innerText.length,
-          textMatches,
-          videos: root.querySelectorAll('iframe').length,
-          imageRows: imgs.map((el) => [el.getAttribute('src'), el.getAttribute('alt')]),
-          images: imgs.length,
-          unloaded: imgs.filter((x) => !x.complete || !x.naturalWidth).length,
-          files: root.querySelectorAll('.fileblock').length,
-          badFiles: [...root.querySelectorAll('.fileblock')].filter((el) => {
-            const a = el.querySelector('a[href]')
-            return !a?.getAttribute('href') || a.href.includes('undefined')
-          }).length,
-          overflow: d.documentElement.scrollWidth > d.documentElement.clientWidth + 2,
-          missing: [...root.querySelectorAll('a[href^="#"]')].filter(
-            (x) =>
-              x.hash &&
-              ![...root.querySelectorAll('[id]')].some(
-                (el) => el.id === decodeURIComponent(x.hash.slice(1)),
-              ),
-          ).length,
-        }
-      })
-    if ((await inspectPreview()).unloaded) {
-      await p.evaluate(() =>
-        document
-          .querySelector('iframe[srcdoc]')
-          .contentDocument.querySelectorAll(
-            '.contents_style img,.entry-content img,.article-view img',
-          )
-          .forEach((x) => (x.loading = 'eager')),
-      )
-      await p
-        .waitForFunction(
-          () =>
-            [
-              ...document
-                .querySelector('iframe[srcdoc]')
-                .contentDocument.querySelectorAll(
-                  '.contents_style img,.entry-content img,.article-view img',
-                ),
-            ].every((x) => x.complete && x.naturalWidth),
-          undefined,
-          { timeout: 6500 },
-        )
-        .catch(() => {})
-    }
-    const { imageRows, ...result } = await inspectPreview()
-    result.layout = await p.evaluate(measure, { target: 'preview' })
-    const wanted = await p.evaluate(outline, { html: await cm(p) })
-    const shown = await p.evaluate(outline, { target: 'preview' })
-    result.flowMatches = wanted.comparable ? wanted.items === shown.items : result.textMatches
-    await click(p, 'loc=role:button[name="닫기"]', '미리보기 닫기')
-    await p.waitForFunction(() => !document.querySelector('iframe[srcdoc]'), undefined, timeout)
-    result.media = imageKeys(site, imageRows)
+    // The sequence itself is post text. Only the comparison leaves this function.
+    const { flow, ...result } = await showPreview(p, site, title, options)
     return result
   }
   async function proof(title) {
@@ -812,7 +705,7 @@ export function writer(p, site, session = null) {
       )
     return { expected, desktop, mobile, warnings }
   }
-  async function save(ticket, reviewed) {
+  async function ready(ticket, reviewed) {
     const { title, before } = ticket
     await editing(title)
     check(
@@ -828,7 +721,9 @@ export function writer(p, site, session = null) {
     await mode(title, 'HTML')
     const list = await drafts()
     check(
-      list.complete && list.total === before && !list.rows.some((x) => x.title === title),
+      list.complete &&
+        list.total === before &&
+        list.rows.filter((x) => x.title === title).length === (active.same ?? 0),
       '중복 또는 목록 변경. 저장 중단',
     )
     const expected = await proof(title)
@@ -850,9 +745,11 @@ export function writer(p, site, session = null) {
       ),
       '저장 버튼 또는 업로드 상태 불명확',
     )
-    await editing(title)
+    return expected
+  }
+  // Claim the only attempt in the document. A copied ticket or a second call finds it taken.
+  async function claim(ticket, expected) {
     check(hash(await cm(p)) === expected.hash, '저장 직전 본문 변경')
-    // Claim the only attempt in the document. A copied ticket or a second call finds it taken.
     check(
       await p.evaluate(() => {
         const { dataset } = document.documentElement
@@ -864,6 +761,12 @@ export function writer(p, site, session = null) {
     )
     active.attempted = true
     ticket.attempted = true
+  }
+  async function save(ticket, reviewed) {
+    check(!active?.same, '같은 제목의 초안이 이미 있습니다')
+    const expected = await ready(ticket, reviewed)
+    await editing(ticket.title)
+    await claim(ticket, expected)
     try {
       const r = await click(p, 'a.action:text-is("임시저장")', '임시저장 한 번 실행', {
         dialog: true,
@@ -871,7 +774,7 @@ export function writer(p, site, session = null) {
       check(!r.dialog, '저장 안내 확인 필요')
       await p.waitForFunction(
         (n) => Number(document.querySelector('a.count')?.innerText) === n,
-        before + 1,
+        ticket.before + 1,
         { timeout: 15000 },
       )
     } catch (e) {
@@ -882,6 +785,24 @@ export function writer(p, site, session = null) {
       )
     }
     return expected
+  }
+  async function publish(ticket, reviewed, visibility, options = {}) {
+    await allowed(site, 'publish')
+    const expected = await ready(ticket, reviewed)
+    await editing(ticket.title)
+    let panel = null
+    try {
+      await openPanel(p)
+      panel = await fillPanel(p, options)
+      const agreed = await choose(p, visibility)
+      await claim(ticket, expected)
+      await options.onPress?.()
+      await press(p, agreed)
+    } catch (e) {
+      if (e.code !== 'PUBLISH_UNCERTAIN') await closePanel(p)
+      throw Object.assign(e, { panel })
+    }
+    return { ...expected, panel }
   }
   async function verify(expected) {
     check(expected.site === site, '블로그 불일치')
@@ -910,6 +831,7 @@ export function writer(p, site, session = null) {
     open,
     autosaved,
     touched: () => touched,
+    content: async () => ({ html: await cm(p) }),
     written: () => active && { title: hash(active.title), outline: active.outline ?? null },
     blank,
     drafts,
@@ -929,6 +851,7 @@ export function writer(p, site, session = null) {
     preview,
     proof,
     save,
+    publish,
     verify,
   }
 }

@@ -1,6 +1,7 @@
 /** Pure helpers for composing and comparing drafts. No browser or file access. */
 import { basename, extname, isAbsolute } from 'node:path'
 import { hash, requireThat as check } from './common.mjs'
+import { decode } from './html.mjs'
 import { confirmImages, validateAlt } from './images.mjs'
 
 export { hash }
@@ -337,11 +338,12 @@ function unsigned(paths) {
     })
     .join(',')
 }
-export function fingerprint(site, metadata, html) {
-  const stable = html.replace(
+export const stable = (html) =>
+  html.replace(
     /(\[##_(?:Image(?:Grid|Slide)?|File)\|)([^|]+)/gi,
     (_, prefix, paths) => prefix + unsigned(paths),
   )
+export function fingerprint(site, metadata, html) {
   return {
     site,
     title: metadata.title,
@@ -349,7 +351,7 @@ export function fingerprint(site, metadata, html) {
     tags: tagSort(metadata.tags),
     length: html.length,
     hash: hash(html),
-    stableHash: hash(stable),
+    stableHash: hash(stable(html)),
   }
 }
 export function compare(expected, actual) {
@@ -386,4 +388,93 @@ export function checkPreviews(title, desktop, mobile, { images = 0, files = 0, m
     desktop.images === mobile.images && desktop.files === mobile.files,
     '미리보기 간 첨부 수 불일치',
   )
+}
+
+/**
+ * Replace words in the HTML of a published post. Only the characters that make up those words
+ * change. Every tag, attachment and oddly spelled entity around them keeps its bytes.
+ * Each "from" must point at one place, unless all is true.
+ */
+export function rewrite(html, changes) {
+  check(
+    Array.isArray(changes) && changes.length > 0 && changes.length <= 20,
+    'replace에 바꿀 내용을 1~20개 적으세요',
+  )
+  const markup =
+    /\[##_[\s\S]*?_##\]|<!--[\s\S]*?-->|<(script|style|textarea)\b[\s\S]*?<\/\1\s*>|<(?:"[^"]*"|'[^']*'|[^'">])*>/gi
+  const parts = []
+  let at = 0
+  for (const m of html.matchAll(markup)) {
+    parts.push({ text: html.slice(at, m.index) }, { tag: m[0] })
+    at = m.index + m[0].length
+  }
+  parts.push({ text: html.slice(at) })
+  // Pair what a reader sees with where it is written: shown[i] comes from raw[at[i], at[i + 1]).
+  const read = (raw) => {
+    const at = []
+    let shown = ''
+    for (const m of raw.matchAll(/&(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);?|[\s\S]/gi)) {
+      const seen = decode(m[0])
+      for (let i = 0; i < seen.length; i++) at.push(m.index)
+      shown += seen
+    }
+    at.push(raw.length)
+    return { shown, at }
+  }
+  const done = changes.flatMap((change, i) => {
+    const { from, to, all = false } = change ?? {}
+    const label = i + 1 + '번째 변경: '
+    const line = (s) => typeof s === 'string' && !/[\r\n\0]/.test(s) && !/\[##_|_##\]/.test(s)
+    check(
+      line(from) && from.trim() && line(to) && from !== to,
+      label + 'from과 to를 한 줄로 쓰세요. 지우려면 to를 빈 문자열로 둡니다',
+    )
+    // The editor stores some spaces as non-breaking ones, which look the same.
+    const words = new RegExp(
+      from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/[ \u00a0]/g, '[ \\u00a0]'),
+      'g',
+    )
+    const found = parts
+      .filter((x) => x.text)
+      .map((part) => {
+        const { shown, at } = read(part.text)
+        return { part, shown, at, hits: [...shown.matchAll(words)] }
+      })
+      .filter((x) => x.hits.length)
+    const places = found.reduce((n, x) => n + x.hits.length, 0)
+    check(
+      places,
+      label + '글에서 찾지 못했습니다. 굵은 글씨나 링크를 걸치지 않는 짧은 구절로 쓰세요',
+    )
+    check(
+      places === 1 || all === true,
+      label +
+        places +
+        '곳에 있습니다. 앞뒤 글자를 더 넣거나, 모두 바꾸려면 "all": true를 넣으세요',
+    )
+    check(places <= 50, label + places + '곳은 한 번에 바꾸기에 많습니다')
+    const told = []
+    for (const { part, shown, at, hits } of found) {
+      for (const { index, 0: seen } of hits) {
+        const [head, tail] = [shown.slice(Math.max(0, index - 20), index), index + seen.length]
+        const rest = shown.slice(tail, tail + 20)
+        told.push({ before: (head + seen + rest).trim(), after: (head + to + rest).trim() })
+      }
+      for (const { index, 0: seen } of hits.reverse())
+        part.text =
+          part.text.slice(0, at[index]) + entities(to) + part.text.slice(at[index + seen.length])
+    }
+    return told
+  })
+  return { html: parts.map((x) => x.tag ?? x.text).join(''), changes: done }
+}
+// Elements whose contents the editor may rearrange when it switches to HTML. Their loss would
+// not show in a comparison of the text.
+export function fragile(html) {
+  const found = new Set()
+  for (const [, tag] of html.matchAll(/<(script|style|form|object|embed|svg|math|canvas)\b/gi))
+    found.add('<' + tag.toLowerCase() + '>')
+  for (const [, kind] of html.matchAll(/\[##_(\w+)\|/g))
+    if (!/^(?:Image|ImageGrid|File)$/.test(kind)) found.add(kind)
+  return [...found]
 }

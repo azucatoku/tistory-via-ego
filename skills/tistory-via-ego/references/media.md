@@ -25,6 +25,8 @@ await V.open({ view: true })
 console.log(await V.verify(expected)) // ok가 true여야 한다
 ```
 
+발행과 기존 글 수정은 여기서 직접 하지 않고 [발행과 수정](publish.md)의 명령을 쓴다.
+
 `AUTOSAVE_PENDING`은 사용자가 동의하면 같은 탭에서 `W.open({ replaceAutosave: savedAt })`로 잇는다. `SAVE_UNCERTAIN`은 다시 저장하지 않고 초안 목록으로 확인한다. `W.drafts(제목)`은 초안을 편집기로 불러온다. 자동저장이 지워지므로 남은 글이 있으면 거부된다.
 
 | 호출 | 동작 |
