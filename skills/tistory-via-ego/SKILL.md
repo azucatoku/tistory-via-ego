@@ -17,7 +17,18 @@ description: "티스토리 글쓰기, 에고 임시저장·재검증, 글 보관
 | 본문 HTML·접근성·스킨 구조 검사 | [본문 검사](references/frontend.md) |
 | 검색 노출, 모바일 주소, AdSense, 속도 | [SEO·광고 진단](references/seo.md) |
 
-명령의 `스킬폴더`는 이 파일이 있는 폴더의 절대 경로다. 경로에 한글이나 공백이 있으면 `file:///` 주소로 쓰고 퍼센트 인코딩한다. 문서의 명령만 쓸 때는 ego-browser 안내서를 읽지 않아도 된다.
+## 실행
+
+할 일을 JSON 파일에 적고 이 명령을 실행한다. 명령은 하나이고 JSON만 바뀐다. 스크립트를 따로 만들거나 코드를 읽을 필요가 없다.
+
+```sh
+ego-browser nodejs -e "await (await import('file:///스킬폴더/scripts/job.mjs')).job('C:/작업폴더/job.json')"
+```
+
+- `스킬폴더`는 이 파일이 있는 폴더의 절대 경로다. 두 경로에 한글이나 공백이 있으면 `file:///` 주소로 쓰고 퍼센트 인코딩한다.
+- JSON은 UTF-8로 쓴다. 그 안의 파일 경로는 JSON 파일 기준 상대 경로나 절대 경로다.
+- 결과는 JSON 하나다. `ok`가 false면 `message`에 이유가 있다.
+- 이 명령만 쓸 때는 ego-browser 안내서를 읽지 않아도 된다. 블로그에 접속하지 않는 일은 `ego-browser nodejs -e` 대신 `node --input-type=module -e`로도 된다(Node.js 24 이상).
 
 ## 지킬 것
 

@@ -4,6 +4,8 @@
 
 Write a Tistory post with your AI agent, check it in the real editor on desktop and mobile, and save it as a draft. **You publish it yourself.** The agent never presses the publish button.
 
+![A request on the left and the desktop and mobile previews on the right. Photos, a highlighted sentence and a table follow each heading](docs/preview.png)
+
 The agent drives [Ego Lite](https://github.com/citrolabs/ego-lite), a browser where you are already signed in to Tistory. It needs no Open API key and never asks for your password.
 
 ## What it does and does not do
@@ -27,7 +29,15 @@ The agent drives [Ego Lite](https://github.com/citrolabs/ego-lite), a browser wh
 
 ## Install
 
-You need Windows or macOS, an agent that supports skills such as Codex or Claude Code, and [Ego Lite](https://github.com/citrolabs/ego-lite) signed in to Tistory. Python 3.11+ is only needed for the archive and audit tools.
+You need Windows or macOS, an agent that supports skills such as Codex or Claude Code, and [Ego Lite](https://github.com/citrolabs/ego-lite) signed in to Tistory. Nothing else needs installing.
+
+In Claude Code, install the plugin.
+
+```text
+/plugin install tistory-via-ego --marketplace azucatoku/tistory-via-ego
+```
+
+For Codex and other agents, use Node.js in a terminal.
 
 ```sh
 npx skills add azucatoku/tistory-via-ego

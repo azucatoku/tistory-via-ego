@@ -1,15 +1,18 @@
 /**
- * One command per request. Each opens its own tabs, prints one JSON result and closes them.
- * job() covers the whole path: compose, enter, preview, save once, read back. Keeping the steps
- * in one process means a ticket or an expected value never has to leave it.
+ * The single entry point. A job file says what to do, and the result is one JSON object.
+ * "until" writes a post: compose, enter, preview, save once, read back. Those steps share one
+ * process, so a ticket or an expected value never has to leave it. "do" names everything else.
  */
 import { readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import * as archive from './archive.mjs'
 import { failure, hash, origin, requireThat as check } from './common.mjs'
 import { compose, validateDraft } from './draft.mjs'
+import { checkArticle, checkSkin } from './frontend.mjs'
 import * as reader from './reader.mjs'
+import { comparePages, inspect, lighthouse } from './seo.mjs'
 import { writer } from './writer.mjs'
 
 const STEPS = ['compose', 'preview', 'save']
@@ -148,8 +151,7 @@ async function readBack(task, site, expected, mine) {
   return V.verify(expected)
 }
 
-async function run(path) {
-  const input = JSON.parse((await readFile(path, 'utf8')).replace(/^\uFEFF/, ''))
+async function write(input, path) {
   const draft = read(input, dirname(path))
   const { title } = draft
   if (input.until === 'compose') {
@@ -266,50 +268,123 @@ async function report(work) {
 async function reading(name, work) {
   const task = await globalThis.taskSpace('Tistory: ' + name)
   try {
-    return { ok: true, ...(await work(await task.newPage())) }
+    return await work(await task.newPage())
   } finally {
     await task.finish({ keep: [] }).catch(() => {})
   }
 }
 
-/** Run a job file. */
-export const job = (file) => report(run(local(file)))
-/** Titles of the saved drafts. The autosave stays as it is. */
-export const drafts = (site) =>
-  report(
-    reading('임시저장 목록', async (p) => {
-      const V = writer(p, site)
-      const { autosave } = await V.open({ view: true })
-      const { rows, total, complete } = await V.drafts()
-      return { titles: rows.map((x) => x.title), total, complete, autosave }
-    }),
-  )
-/** One page of the post list, newest first. query searches titles. */
-export const posts = (site, { page = 1, query } = {}) =>
-  report(
-    reading('글 목록', async (p) => {
-      const { rows, total, next } = await reader.list(p, site, 'posts', { page, query })
-      const posts = rows.map((x) => ({
-        id: x.id,
-        title: x.title,
-        category: x.category,
-        visibility: x.visibility,
-        info: x.info,
-      }))
-      return { total, next, posts }
-    }),
-  )
-/** Append up to five public posts to a JSONL file. Posts already in it are skipped. */
-export const collect = (site, ids, file) =>
-  report(
-    reading('글 읽기', async (p) => {
-      await p.goto(origin(site) + '/')
-      const limit = Math.min(5, ids.length)
-      return { ...(await reader.collect(p, site, ids, local(file), { limit })), file: local(file) }
-    }),
-  )
-/** Close the tabs that a stopped job left open for inspection. */
-export async function close(space) {
-  await (await globalThis.taskSpace(space)).finish({ keep: [] })
-  console.log('닫았습니다')
+// Each entry lists its fields, so a misspelled one is named instead of ignored.
+const FILTERS = ['query', 'since', 'before', 'tag', 'category', 'id', 'source', 'limit', 'history']
+const text = async (file) =>
+  file === undefined ? undefined : (await readFile(file, 'utf8')).replace(/^\ufeff/, '')
+const TASKS = {
+  // Titles of the saved drafts. The autosave stays as it is.
+  drafts: [
+    ['site'],
+    ({ site }) =>
+      reading('임시저장 목록', async (p) => {
+        const V = writer(p, site)
+        const { autosave } = await V.open({ view: true })
+        const { rows, total, complete } = await V.drafts()
+        return { titles: rows.map((x) => x.title), total, complete, autosave }
+      }),
+  ],
+  // One page of the post list, newest first. query searches titles.
+  posts: [
+    ['site', 'page', 'query'],
+    ({ site, page = 1, query }) =>
+      reading('글 목록', async (p) => {
+        const { rows, total, next } = await reader.list(p, site, 'posts', { page, query })
+        const posts = rows.map((x) => ({
+          id: x.id,
+          title: x.title,
+          category: x.category,
+          visibility: x.visibility,
+          info: x.info,
+        }))
+        return { total, next, posts }
+      }),
+  ],
+  // Append up to five public posts to a JSONL file. Posts already in it are skipped.
+  collect: [
+    ['site', 'ids', 'file'],
+    ({ site, ids, file }) => {
+      check(Array.isArray(ids) && ids.length && file, 'ids와 file을 적으세요')
+      return reading('글 읽기', async (p) => {
+        await p.goto(origin(site) + '/')
+        const limit = Math.min(5, ids.length)
+        return { ...(await reader.collect(p, site, ids, file, { limit })), file }
+      })
+    },
+  ],
+  import: [['db', 'files'], archive.importPosts],
+  find: [['db', 'site', ...FILTERS], archive.find],
+  profile: [['db', 'site', 'samples', ...FILTERS], archive.profile],
+  export: [['db', 'output', 'kind', 'site', ...FILTERS], archive.exportPosts],
+  article: [['file'], async ({ file }) => checkArticle(await text(file))],
+  skin: [
+    ['file', 'css', 'base'],
+    async ({ file, css, base }) => {
+      const html = await text(file)
+      return {
+        ...checkSkin(html, { css: await text(css), base: await text(base) }),
+        templateSignals: inspect(html).report({ template: true }),
+      }
+    },
+  ],
+  seo: [
+    ['file', 'url', 'header', 'article', 'mobile', 'mobileUrl', 'mobileHeader', 'ads'],
+    async ({ file, url, header, article, mobile, mobileUrl, mobileHeader, ads }) => {
+      const options = { article, ads: await text(ads) }
+      const pc = inspect(await text(file), { url, header })
+      const result = { primary: pc.report(options) }
+      if (mobile === undefined) return result
+      const other = inspect(await text(mobile), { url: mobileUrl, header: mobileHeader })
+      return { ...result, mobile: other.report(options), pair: comparePages(pc, other) }
+    },
+  ],
+  lighthouse: [
+    ['files'],
+    async ({ files }) => {
+      check(Array.isArray(files) && files.length, 'files에 보고서 JSON을 적으세요')
+      const reports = []
+      for (const file of files)
+        reports.push({ file, ...lighthouse(JSON.parse(await text(file))) })
+      return { reports }
+    },
+  ],
+  // Close the tabs that a stopped post left open for inspection.
+  close: [
+    ['space'],
+    async ({ space }) => {
+      check(Number.isInteger(space), 'space 번호를 적으세요')
+      await (await globalThis.taskSpace(space)).finish({ keep: [] })
+      return { done: '탭을 닫았습니다' }
+    },
+  ],
 }
+const PATHS = ['file', 'db', 'output', 'css', 'base', 'mobile', 'ads']
+async function run(path) {
+  const input = JSON.parse(await text(path))
+  if (input.do === undefined) return write(input, path)
+  const { do: name, ...options } = input
+  check(
+    Object.hasOwn(TASKS, name),
+    '모르는 작업: ' + name + '. 쓸 수 있는 작업: ' + Object.keys(TASKS).join(', '),
+  )
+  const [fields, work] = TASKS[name]
+  const unknown = Object.keys(options).filter((k) => !fields.includes(k))
+  check(
+    !unknown.length,
+    '모르는 항목: ' + unknown.join(', ') + '. 쓸 수 있는 항목: ' + fields.join(', '),
+  )
+  check(options[fields[0]] !== undefined, '빠진 항목: ' + fields[0])
+  const here = (x) => resolve(dirname(path), local(String(x)))
+  for (const k of PATHS) if (options[k] !== undefined) options[k] = here(options[k])
+  if (Array.isArray(options.files)) options.files = options.files.map(here)
+  return { ok: true, ...(await work(options)) }
+}
+
+/** Run a job file. Paths inside it are relative to the file itself. */
+export const job = (file) => report(run(local(file)))

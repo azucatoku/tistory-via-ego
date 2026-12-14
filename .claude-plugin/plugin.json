@@ -1,0 +1,8 @@
+{
+  "name": "tistory-via-ego",
+  "version": "1.2.0",
+  "description": "티스토리 글을 AI와 함께 쓰고 PC·모바일 미리보기까지 확인해 임시저장하는 스킬",
+  "author": { "name": "azucatoku" },
+  "license": "MIT",
+  "keywords": ["tistory", "blog", "ego-lite"]
+}

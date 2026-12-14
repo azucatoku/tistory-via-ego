@@ -1,5 +1,8 @@
 # Opt in each public file. Keep drafts, captures, exports and credentials outside this tree.
 *
+!/.claude-plugin/
+!/.claude-plugin/plugin.json
+!/.claude-plugin/marketplace.json
 !/.github/
 !/.github/workflows/
 !/.github/workflows/test.yml
@@ -17,16 +20,11 @@
 !/CONTRIBUTING.md
 !/LICENSE
 !/tests/draft.test.cjs
-!/tests/test_store.py
-!/tests/test_frontend.py
 !/skills/tistory-via-ego/scripts/images.mjs
 !/skills/tistory-via-ego/scripts/layout.mjs
-!/skills/tistory-via-ego/scripts/frontend.py
 !/skills/tistory-via-ego/references/frontend.md
 !/skills/tistory-via-ego/assets/article.css
 !/skills/tistory-via-ego/references/seo.md
-!/skills/tistory-via-ego/scripts/seo.py
-!/tools/check_release.py
 !/skills/tistory-via-ego/SKILL.md
 !/skills/tistory-via-ego/agents/openai.yaml
 !/skills/tistory-via-ego/references/compose.md
@@ -39,5 +37,11 @@
 !/skills/tistory-via-ego/scripts/job.mjs
 !/skills/tistory-via-ego/scripts/common.mjs
 !/skills/tistory-via-ego/scripts/draft.mjs
-!/skills/tistory-via-ego/scripts/store.py
-!/skills/tistory-via-ego/scripts/parse.py
+!/docs/
+!/docs/preview.png
+!/tests/offline.test.cjs
+!/tools/check_release.mjs
+!/skills/tistory-via-ego/scripts/html.mjs
+!/skills/tistory-via-ego/scripts/archive.mjs
+!/skills/tistory-via-ego/scripts/frontend.mjs
+!/skills/tistory-via-ego/scripts/seo.mjs

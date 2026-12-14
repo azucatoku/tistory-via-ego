@@ -1,14 +1,22 @@
 # 검색 노출·광고·속도 진단
 
-읽기만 한다. 설정을 바꾸거나 수정본 파일을 만들지 않는다. 순위, 수익, 승인을 장담하지 않는다. Python 3.11 이상이 필요하다.
+읽기만 한다. 설정을 바꾸거나 수정본 파일을 만들지 않는다. 순위, 수익, 승인을 장담하지 않는다. `job.json`에 아래 내용을 쓰고 [SKILL.md](../SKILL.md)의 명령으로 실행한다.
 
-```sh
-python -B 스킬폴더/scripts/seo.py page post.html --article --url https://blog.example.invalid/42 --mobile mobile.html --mobile-url https://blog.example.invalid/m/42 --ads ads.txt
-python -B 스킬폴더/scripts/seo.py lighthouse mobile.json desktop.json
-python -B 스킬폴더/scripts/frontend.py skin skin.html
+```json
+{
+  "do": "seo",
+  "file": "post.html",
+  "article": true,
+  "url": "https://blog.example.invalid/42",
+  "mobile": "mobile.html",
+  "mobileUrl": "https://blog.example.invalid/m/42",
+  "ads": "ads.txt"
+}
 ```
 
-필요한 옵션만 쓴다. 사용자가 준 파일을 먼저 쓴다. 없으면 로그아웃 상태의 전체 HTML(head 포함)이 필요하다. 공개 주소는 한 번씩만 읽고 외부 진단 서비스에 보내지 않는다. 오류 페이지, 로그인 요구, 다른 도메인으로의 이동이 나오면 그 파일로 진단하지 않는다.
+`file`만 필수다. 글 페이지면 `article`을 true로 한다. 응답 헤더의 X-Robots-Tag를 알면 `header`, `mobileHeader`에 넣는다. Lighthouse 보고서는 `{"do": "lighthouse", "files": ["mobile.json", "desktop.json"]}`, 스킨 원본은 [스킨 검사](frontend.md)를 쓴다.
+
+사용자가 준 파일을 먼저 쓴다. 없으면 로그아웃 상태의 전체 HTML(head 포함)이 필요하다. 공개 주소는 한 번씩만 읽고 외부 진단 서비스에 보내지 않는다. 오류 페이지, 로그인 요구, 다른 도메인으로의 이동이 나오면 그 파일로 진단하지 않는다.
 
 `review`에 나온 항목을 원문에서 확인한 뒤 말한다.
 
