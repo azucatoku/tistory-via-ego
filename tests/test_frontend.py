@@ -184,6 +184,27 @@ class Frontend(unittest.TestCase):
             Page("<script>" + code + "</script>").report()["ads"]["code_outside_script"], []
         )
 
+    def test_ad_code_shown_as_an_example_is_not_an_ad(self):
+        call = "(adsbygoogle = window.adsbygoogle || []).push({});"
+        sample = f'<pre><code><span class="k">var</span> {call}</code></pre>'
+        self.assertEqual(Page(sample).report()["ads"]["code_outside_script"], [])
+        self.assertEqual(Page(sample + "\n" + call).report()["ads"]["code_outside_script"], [2])
+
+    def test_video_player_needs_its_own_figure(self):
+        player = '<iframe src="https://www.youtube.com/embed/abcdefghijk" width="560"></iframe>'
+        wrap = '<figure data-ke-type="video">{}</figure>'.format
+        codes = lambda html: {i["code"] for i in Scan(False).run(html)["issues"]}
+        self.assertNotIn("not_article_markup", codes(wrap(player)))
+        captioned = wrap("<figcaption>제목</figcaption><br>" + player)
+        self.assertNotIn("not_article_markup", codes(captioned))
+        for html in (
+            player,
+            wrap(player.replace("youtube.com", "youtube.com.evil.invalid")),
+            wrap(player.replace("width", 'allow="camera" width')),
+            wrap("<p>" + player + "</p>"),
+        ):
+            self.assertIn("not_article_markup", codes(html))
+
     def test_lighthouse(self):
         r = lighthouse(
             {

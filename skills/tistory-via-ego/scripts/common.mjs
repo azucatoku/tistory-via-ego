@@ -1,5 +1,42 @@
+import { createHash } from 'node:crypto'
+
+export const hash = (s) => createHash('sha256').update(s).digest('hex')
 export function requireThat(ok, reason) {
   if (!ok) throw Error(reason)
+}
+// Attach a stable code so an agent can tell the cases apart without parsing the sentence.
+export function failure(reason, code, extra = {}) {
+  return Object.assign(Error(reason), { code, ...extra })
+}
+export const READY = '#editor-mode-layer-btn-open'
+const AUTOSAVED = /(\d{4}\.\s*\d{1,2}\.\s*\d{1,2}\.\s*\d{1,2}:\d{2})에 저장된 글이 있습니다/
+export const autosavedAt = (text) => AUTOSAVED.exec(text || '')?.[1] ?? null
+// info() rejects when a dialog opens while it runs, and may not answer at all. Never read
+// either case as "no dialog".
+export async function pendingDialog(p) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let timer
+    const limit = new Promise((resolve) => (timer = setTimeout(resolve, 3000, null)))
+    const info = await Promise.race([Promise.resolve(p.info()).catch(() => null), limit])
+    clearTimeout(timer)
+    if (info) return info.dialog ?? null
+  }
+  throw failure('탭이 응답하지 않습니다. 이 탭에서 더 작업하지 마세요', 'PAGE_UNRESPONSIVE')
+}
+export function dialogFailure(dialog) {
+  const savedAt = autosavedAt(dialog.message)
+  return savedAt
+    ? failure(
+        savedAt +
+          '에 자동저장된 글이 있어 멈췄습니다. 창은 누르지 않았습니다. 새 글을 입력하면 자동저장된 내용이 사라지므로 사용자에게 먼저 확인하세요. 이전 실행이 남긴 입력일 수도 있습니다',
+        'AUTOSAVE_PENDING',
+        { savedAt },
+      )
+    : failure('브라우저 대화상자를 먼저 확인하세요', 'DIALOG_OPEN')
+}
+export async function assertNoDialog(p) {
+  const dialog = await pendingDialog(p)
+  if (dialog) throw dialogFailure(dialog)
 }
 export function origin(site) {
   const u = new URL(site)
@@ -19,12 +56,12 @@ export function natural(id) {
   return String(id)
 }
 export async function route(p, site, path) {
+  await assertNoDialog(p)
   const url = new URL(await p.url())
   requireThat(
     url.origin === origin(site) && url.pathname.replace(/\/$/, '') === path,
     '대상 블로그, 로그인 또는 화면을 확인하세요',
   )
-  if ((await p.info()).dialog) throw Error('브라우저 대화상자를 먼저 확인하세요')
   requireThat(
     !(await p.evaluate(() =>
       /과도한 접근 요청|블로그 사용이 잠시 중단/.test(document.body.innerText.slice(0, 260)),
@@ -38,13 +75,18 @@ export async function visit(p, site, path, query = {}) {
   const u = new URL(path, origin(site))
   u.search = new URLSearchParams(query).toString()
   await p.goto(u.href, { waitUntil: 'domcontentloaded' })
-  if ((await p.info()).dialog) throw Error('복구 또는 로그인 안내를 확인하세요')
+  await assertNoDialog(p)
   requireThat(
     new URL(await p.url()).origin === u.origin,
     '다른 사이트로 이동했습니다. 로그인 또는 주소 확인 필요',
   )
 }
-export const click = (p, selector, label) => p.click(selector, { label })
+// A dialog that opens during a click belongs to the user unless the caller expects it.
+export async function click(p, selector, label, { dialog = false } = {}) {
+  const receipt = await p.click(selector, { label })
+  if (receipt?.dialog && !dialog) throw dialogFailure(receipt.dialog)
+  return receipt
+}
 export const cm = (p) =>
   p.evaluate(() => document.querySelector('.cm-s-tistory-html')?.CodeMirror?.getValue())
 export async function changeMode(p, name) {
@@ -57,7 +99,7 @@ export async function changeMode(p, name) {
   requireThat(current, '모드 버튼 확인 필요')
   if (current === name) return
   await click(p, 'text="' + current + '"', '작성 모드 목록 열기')
-  const r = await click(p, 'text="' + name + '"', '편집 모드 전환')
+  const r = await click(p, 'text="' + name + '"', '편집 모드 전환', { dialog: true })
   if (r.dialog) {
     requireThat(
       r.dialog.type === 'confirm' && r.dialog.message.startsWith('작성 모드를 변경'),

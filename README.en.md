@@ -1,62 +1,63 @@
 # Tistory via Ego
 
-[한국어](README.md) · **English** · [MIT](LICENSE)
+[한국어](README.md) · **English**
 
-**Draft with AI. Review in Tistory. Publish it yourself.**
+Write a Tistory post with your AI agent, check it in the real editor on desktop and mobile, and save it as a draft. **You publish it yourself.** The agent never presses the publish button.
 
-Tistory via Ego is a lightweight Agent Skill that works with the Tistory editor through your signed-in [Ego Lite](https://github.com/citrolabs/ego-lite) browser. It needs no Tistory Open API key or dedicated MCP server. You can also compose HTML and inspect saved files entirely offline.
+The agent drives [Ego Lite](https://github.com/citrolabs/ego-lite), a browser where you are already signed in to Tistory. It needs no Open API key and never asks for your password.
+
+## What it does and does not do
+
+| Does | Does not |
+|---|---|
+| Turns notes into a post with headings, tables and quotes | Publish or schedule a post |
+| Places photos between paragraphs with alt text and captions | Edit or delete published posts |
+| Compares text and photo order with both previews | Edit or delete saved drafts |
+| Reopens the saved draft and checks that nothing is missing | Change your skin, ads or blog settings |
+
+## Choose where it stops
+
+| Step | What changes on your blog | Needs |
+|---|---|---|
+| **Manuscript only** | Nothing | Any AI agent |
+| **Enter and preview** | The autosave is replaced by the new post | Ego Lite |
+| **Save a draft** | The autosave is replaced and one draft is added | Ego Lite |
+
+> Tistory keeps a single autosave, and typing a new post replaces it. If one exists, the agent stops and asks you first.
 
 ## Install
 
-1. Download **`tistory-via-ego.zip`** from the repository's **Releases** tab. If you cloned the repository, use the [skills/tistory-via-ego](skills/tistory-via-ego/SKILL.md) directory.
-2. Copy the extracted `tistory-via-ego` folder into your agent's skills directory. In Codex the entry point should be `~/.codex/skills/tistory-via-ego/SKILL.md`, with no extra folder level.
-3. Start a new conversation and invoke `$tistory-via-ego`. For browser actions, install `ego-browser` and its skill, then sign in to Tistory in Ego. Keep your credentials out of chat.
+You need Windows or macOS, an agent that supports skills such as Codex or Claude Code, and [Ego Lite](https://github.com/citrolabs/ego-lite) signed in to Tistory. Python 3.11+ is only needed for the archive and audit tools.
 
-For chat apps that accept documents, attach **`tistory-via-ego-guide.md`** for writing and review. The guide contains instructions only. The skill's detailed references and the standalone guide are in Korean. Browser control requires a compatible local runtime.
+```sh
+npx skills add azucatoku/tistory-via-ego
+```
+
+Or download `tistory-via-ego.zip` from the [latest release](../../releases/latest) and place the folder so that the entry point is `~/.codex/skills/tistory-via-ego/SKILL.md` for Codex or `~/.claude/skills/tistory-via-ego/SKILL.md` for Claude Code. For chats without skills, attach `tistory-via-ego-guide.md` for writing and review only. The detailed instructions are in Korean.
 
 ## Try it
 
-Start with a local draft.
+Start with `$tistory-via-ego` in Codex or `/tistory-via-ego` in Claude Code.
 
-> $tistory-via-ego Turn my notes into a beginner's guide to caring for houseplants. Include two headings and a watering schedule. Show the title and HTML separately. Keep everything local.
+> $tistory-via-ego Turn these notes into a beginner's guide to houseplants with headings and a watering table. Don't enter it into my blog.
 
-When you're ready to use the editor, specify the blog and the step where you want the agent to stop.
+> $tistory-via-ego Put this post into a new draft on my blog (address), with one photo under each heading. Check both previews and don't save.
 
-> $tistory-via-ego Enter this draft as a new post on the blog I specified. Add alt text to each photo. Check desktop and mobile previews, save a draft if both pass, then reopen it and compare it with the original.
+> $tistory-via-ego If the previews are fine, save the draft, then reopen it and compare it with the manuscript.
 
-## Capabilities
+## If it stops
 
-| Task | What the skill does |
+| Situation | What to do |
 |---|---|
-| [Writing and HTML](skills/tistory-via-ego/references/compose.md) | Uses writing samples you select and builds headings, tables of contents, quotes, tables and code blocks. Node.js 24 is recommended for local helpers. |
-| [Editor workflow](skills/tistory-via-ego/references/write.md) | Uses [Ego](skills/tistory-via-ego/references/ego.md) to enter a title, category, tags and body, then checks both previews and the reopened draft. |
-| [Images and files](skills/tistory-via-ego/references/media.md) | Handles alt text and captions separately. Stops if photo order or descriptions change in preview. |
-| [Archives](skills/tistory-via-ego/references/data.md) | Stores public and editor HTML separately with resumable JSONL collection and SQLite search. Requires Python 3.11+ and SQLite FTS5 with trigram support. |
-| [Accessibility](skills/tistory-via-ego/references/frontend.md) | Checks headings, anchors and alt text. Ego can measure text contrast and horizontal overflow at 320, 375, 768 and 1280 CSS pixels. |
-| [SEO, AdSense and Lighthouse](skills/tistory-via-ego/references/seo.md) | Reviews skin templates, served HTML, ad markup and Lighthouse JSON. A separate mobile `/m/` path is supported. |
+| An autosaved post exists | Restore and save it yourself if you need it. Otherwise tell the agent it may be replaced. |
+| The result of a save is unknown | **Do not save again.** Check the draft list first. |
+| An upload stopped partway | Start again in a new tab. |
+| The preview differs from the manuscript | Find the difference before saving. |
 
-## Boundaries and privacy
+Alt text for uploaded photos cannot contain `"`, `&`, `<` or `>`, because Tistory escapes them twice. Check the featured image before you publish.
 
-- The editor can autosave as soon as typing starts. Specify whether you want a local review, editor preview or explicit draft save.
-- The skill does not publish, schedule, delete, overwrite existing posts or drafts, or change skins or ad settings. It does not retry an uncertain save.
-- Changes to Tistory's editor or a custom skin can prevent verification. Confirm the featured image separately after reopening. Public markup cannot establish AdSense approval.
-- Keep manuscripts, media, credentials, databases, skin files and audit reports outside the repository. Tests use synthetic data and a simulated editor.
+The skill also includes read-only tools for [archiving](skills/tistory-via-ego/references/data.md), [accessibility](skills/tistory-via-ego/references/frontend.md) and [SEO, ads and Lighthouse](skills/tistory-via-ego/references/seo.md).
 
-## Develop and verify
+---
 
-Run from the repository root. Only the tests need jsdom.
-
-```sh
-npm install --no-save --package-lock=false --ignore-scripts jsdom@27.3.0
-node --test tests/draft.test.cjs
-python -B -m unittest discover -s tests -p "test_*.py"
-python -B tools/check_release.py
-```
-
-When adding release files, update both `.gitignore` and `tools/check_release.py`. Stage the changes, run the checker and inspect `git diff --cached` before committing.
-
-```sh
-python -B tools/check_release.py --skill-zip ../tistory-via-ego.zip --guide ../tistory-via-ego-guide.md
-```
-
-Released under the [MIT License](LICENSE). This is an independent project unaffiliated with Tistory or Ego Lite.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development. Released under the [MIT License](LICENSE). Not affiliated with Tistory or Ego Lite.

@@ -3,6 +3,7 @@
 import argparse
 import json
 import re
+import sys
 from collections import Counter, defaultdict
 from html.parser import HTMLParser
 from pathlib import Path
@@ -179,7 +180,6 @@ class Page(HTMLParser):
             if not self.in_script:
                 self.extra_closers.append(self.getpos()[0])
             self.in_script = False
-        self.literal_depth = 0
         if tag == "title":
             self.in_title = False
         if tag == "head":
@@ -443,4 +443,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, ValueError) as e:
+        sys.exit(f"seo.py: {type(e).__name__}: {e}")

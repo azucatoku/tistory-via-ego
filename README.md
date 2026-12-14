@@ -1,62 +1,123 @@
 # Tistory via Ego
 
-**한국어** · [English](README.en.md) · [MIT](LICENSE)
+**한국어** · [English](README.en.md)
 
-티스토리 글을 AI와 함께 쓰고, 실제 편집기에서 확인한 뒤 임시저장하세요. **발행은 사용자가 직접 합니다.**
+티스토리 글을 AI와 함께 쓰고, 실제 편집기에 넣어 PC·모바일 화면까지 확인한 뒤 임시저장합니다. **발행은 직접 하세요.** AI는 발행 버튼을 누르지 않습니다.
 
-Tistory via Ego는 [Ego Lite](https://github.com/citrolabs/ego-lite)에 로그인된 티스토리 세션을 사용하는 비공식 Agent Skill입니다. 티스토리 Open API 키나 별도의 MCP 서버가 필요 없습니다. 글을 다듬거나 HTML을 검사하는 작업은 로컬에서 끝낼 수 있습니다.
+티스토리에 로그인해 둔 [Ego Lite](https://github.com/citrolabs/ego-lite) 브라우저를 AI가 대신 조작합니다. Open API 키도, 비밀번호를 AI에 알려줄 일도 없습니다.
+
+## 하는 일과 하지 않는 일
+
+| 합니다 | 하지 않습니다 |
+|---|---|
+| 메모를 글로 정리하고 목차·표·인용을 넣습니다 | 글을 발행하거나 예약하지 않습니다 |
+| 사진을 글 사이 제자리에 넣고 설명과 캡션을 답니다 | 이미 올린 글을 고치거나 지우지 않습니다 |
+| PC·모바일 미리보기에서 글·사진 순서를 원고와 대조합니다 | 임시저장함에 있는 초안을 고치거나 지우지 않습니다 |
+| 임시저장한 글을 다시 열어 빠진 내용이 없는지 확인합니다 | 스킨·광고·블로그 설정을 바꾸지 않습니다 |
+
+## 어디까지 맡길까요
+
+요청할 때 멈출 지점을 함께 말해 주세요.
+
+| 단계 | 블로그에 생기는 변화 | 필요한 것 |
+|---|---|---|
+| **원고만** | 없음 | AI만 있으면 됩니다 |
+| **편집기에 넣고 미리보기** | 자동저장이 새 글로 바뀝니다 | 아래 준비물 |
+| **임시저장까지** | 자동저장이 바뀌고, 임시저장함에 새 초안 한 건이 생깁니다 | 아래 준비물 |
+
+> **자동저장에 쓰던 글이 있나요?** 티스토리의 자동저장은 한 칸뿐이라 새 글을 입력하면 이전 내용이 사라집니다. 남은 글이 보이면 AI는 멈추고 먼저 물어봅니다.
+
+## 준비물
+
+- Windows 또는 macOS
+- Codex나 Claude Code처럼 스킬을 설치할 수 있는 AI
+- [Ego Lite](https://github.com/citrolabs/ego-lite). 설치한 뒤 Ego 창에서 티스토리에 로그인해 두세요.
+
+Node.js는 따로 설치하지 않아도 됩니다. 글 보관이나 HTML 검사 같은 [부가 기능](#그-밖의-기능)을 쓸 때만 Python 3.11 이상이 필요합니다.
 
 ## 설치
 
-1. GitHub의 **Releases**에서 `tistory-via-ego.zip`을 받습니다. 소스를 복제했다면 [skills/tistory-via-ego](skills/tistory-via-ego/SKILL.md) 폴더를 그대로 사용합니다.
-2. 사용하는 AI의 스킬 디렉터리에 `tistory-via-ego` 폴더를 넣습니다. Codex의 기본 설치 경로는 `~/.codex/skills/tistory-via-ego/SKILL.md`입니다. 압축을 풀 때 같은 이름의 폴더가 두 겹이 되지 않게 확인합니다.
-3. 새 대화에서 `$tistory-via-ego`를 호출합니다. 실제 편집기를 사용하려면 `ego-browser`와 해당 스킬을 설치하고 Ego에서 티스토리에 로그인합니다. 로그인 정보는 AI에 전달하지 않습니다.
+Node.js가 있다면 터미널에서 한 줄로 설치할 수 있습니다.
 
-스킬을 설치할 수 없는 채팅에는 **`tistory-via-ego-guide.md`** 한 파일을 첨부하세요. 글쓰기와 제공한 자료 검토에 쓸 수 있습니다. 브라우저 연결과 스크립트 실행은 별도 환경이 필요합니다.
+```sh
+npx skills add azucatoku/tistory-via-ego
+```
 
-## 첫 요청
+<details>
+<summary>파일로 직접 설치하기</summary>
 
-먼저 블로그에 접근하지 않고 원고를 만들어 봅니다.
+1. [최신 릴리스](../../releases/latest)에서 `tistory-via-ego.zip`을 받아 압축을 풉니다.
+2. 안에 있는 `tistory-via-ego` 폴더를 AI의 스킬 폴더로 옮깁니다.
 
-> $tistory-via-ego 아래 메모를 화분 관리 입문자를 위한 글로 다듬어 줘. 소제목과 물 주기 비교표를 넣고 제목과 본문 HTML을 따로 보여 줘. 블로그에는 입력하지 마.
-
-원고를 검토한 다음, 원하는 경우에만 실제 편집기를 사용합니다.
-
-> $tistory-via-ego 내가 지정한 블로그의 새 글에 이 원고를 넣어 줘. 사진마다 대체텍스트를 지정하고 PC와 모바일 미리보기를 확인해. 문제가 없으면 임시저장하고 다시 열어 원고와 대조해 줘.
-
-## 작업별 안내
-
-| 작업 | 기능과 실행 조건 |
+| AI | 옮긴 뒤의 위치 |
 |---|---|
-| [원고·HTML](skills/tistory-via-ego/references/compose.md) | 지정한 글의 문체를 참고하고 목차·인용·목록·표·코드를 구성합니다. 로컬 도구는 Node.js 24를 권장합니다. |
-| [새 글과 임시저장](skills/tistory-via-ego/references/write.md) | [Ego 연결](skills/tistory-via-ego/references/ego.md) 후 제목·분류·태그·본문을 입력하고 PC·모바일 미리보기와 재열람 결과를 비교합니다. |
-| [이미지와 첨부](skills/tistory-via-ego/references/media.md) | 사진 설명과 캡션을 따로 지정합니다. 사진의 순서와 설명이 미리보기에서 바뀌면 저장을 중단합니다. |
-| [글 보관과 검색](skills/tistory-via-ego/references/data.md) | 공개 HTML과 편집용 HTML을 구분해 JSONL과 SQLite로 보관합니다. Python 3.11 이상과 SQLite FTS5 trigram이 필요합니다. |
-| [화면·접근성](skills/tistory-via-ego/references/frontend.md) | 제목 구조·목차·이미지 설명을 검사합니다. Ego에서는 320·375·768·1280px에서 가로 넘침과 글자 대비를 점검합니다. |
-| [SEO·AdSense·Lighthouse](skills/tistory-via-ego/references/seo.md) | 스킨 원본, 실제 HTML, 광고 코드와 Lighthouse JSON을 읽기 전용으로 분석합니다. 모바일의 `/m/` 경로 자체를 오류로 분류하지 않습니다. |
+| Codex | `~/.codex/skills/tistory-via-ego/SKILL.md` |
+| Claude Code | `~/.claude/skills/tistory-via-ego/SKILL.md` |
 
-## 동작 범위와 개인정보
+`~`는 내 사용자 폴더입니다. Windows에서는 파일 탐색기 주소창에 `%USERPROFILE%`을 입력하면 열립니다. `tistory-via-ego/tistory-via-ego`처럼 폴더가 두 겹이 되지 않았는지 확인하세요.
 
-- 실제 편집기는 입력만 해도 자동저장될 수 있습니다. 로컬 검토, 편집기 입력, 수동 임시저장 중 원하는 단계를 명시하세요.
-- 기존 글이나 초안을 덮어쓰지 않습니다. 발행·예약·삭제·스킨 적용·광고 설정 변경은 지원하지 않습니다. 저장 응답이 불분명하면 자동으로 재시도하지 않습니다.
-- 편집기와 스킨의 구조에 따라 검증이 중단될 수 있습니다. 대표이미지 선택이 재열람 때 유지되는지는 별도로 확인하세요. 공개 HTML만으로는 AdSense 승인 상태를 알 수 없습니다.
-- 원고, 사진, 계정 정보, DB, 스킨 원본과 감사 보고서는 저장소 밖에서 관리하세요. 테스트는 가상 편집기와 합성 자료를 사용합니다.
+</details>
 
-## 개발과 검증
+<details>
+<summary>스킬을 설치할 수 없는 채팅에서 쓰기</summary>
 
-저장소 루트에서 실행합니다. jsdom은 테스트에만 필요합니다.
+[최신 릴리스](../../releases/latest)의 `tistory-via-ego-guide.md`를 대화에 첨부하세요. 원고 작성과 검토만 할 수 있고 브라우저는 조작하지 못합니다.
 
-```sh
-npm install --no-save --package-lock=false --ignore-scripts jsdom@27.3.0
-node --test tests/draft.test.cjs
-python -B -m unittest discover -s tests -p "test_*.py"
-python -B tools/check_release.py
-```
+</details>
 
-새 파일을 배포하려면 `.gitignore`와 `tools/check_release.py`의 허용 목록을 함께 갱신하세요. 변경 사항을 스테이징한 뒤 검사기를 실행하고 `git diff --cached`로 실제 내용을 검토하세요.
+## 첫 사용
 
-```sh
-python -B tools/check_release.py --skill-zip ../tistory-via-ego.zip --guide ../tistory-via-ego-guide.md
-```
+새 대화를 열고 아래 문장을 복사해 내용만 바꾸세요. Codex에서는 `$tistory-via-ego`, Claude Code에서는 `/tistory-via-ego`로 시작합니다.
 
-[MIT 라이선스](LICENSE)로 배포합니다. 티스토리와 Ego Lite의 공식 제품이 아닙니다.
+**1. 원고만 만들기**
+
+> $tistory-via-ego 아래 메모를 화분 관리 입문자를 위한 글로 다듬어 줘. 소제목과 물 주기 비교표를 넣어 줘. 블로그에는 입력하지 마.
+
+**2. 편집기에 넣고 미리보기**
+
+> $tistory-via-ego 이 원고를 내 블로그(주소)의 새 글에 넣고 PC와 모바일 미리보기를 확인해 줘. 저장은 하지 마.
+
+**3. 임시저장까지**
+
+> $tistory-via-ego 미리보기에 문제가 없으면 임시저장하고, 다시 열어서 원고와 같은지 확인해 줘.
+
+## 이렇게 요청할 수 있습니다
+
+- **사진**: "작품마다 소제목 아래에 이 폴더의 사진을 한 장씩 넣고 설명을 달아 줘."
+- **영상**: "두 번째 소제목 아래에 이 유튜브 영상을 넣어 줘."
+- **서식**: "첫 문장은 노란 배경, 총평은 빨간 굵은 글씨로 해 줘."
+- **문체**: "내가 고른 글 세 편의 말투와 구성을 참고해서 써 줘."
+
+## 막혔을 때
+
+저장하기 전에 이상한 점이 보이면 AI는 저장하지 않고 멈춥니다. 저장한 뒤에 문제가 보이면 다시 저장하지 않고 알려 줍니다.
+
+| 이런 안내가 나오면 | 이렇게 하세요 |
+|---|---|
+| **자동저장된 글이 있어 멈췄습니다** | 필요한 글이면 티스토리 글쓰기를 직접 열어 불러온 뒤 임시저장하세요. 필요 없으면 AI에게 "자동저장된 글은 지워져도 돼"라고 답하세요. |
+| **저장된 글을 확인하지 못했습니다** | **다시 저장하지 마세요.** 티스토리의 임시저장 목록에 글이 있는지 먼저 보세요. |
+| **몇 개까지 올린 뒤 멈췄습니다** | 그 탭에서 이어서 하지 말고 처음부터 다시 요청하세요. |
+| **다른 글쓰기가 진행 중입니다** | 먼저 시킨 작업이 끝난 뒤 다시 요청하세요. |
+| **로그인 또는 주소 확인 필요** | Ego 창에서 티스토리에 다시 로그인하고 블로그 주소를 확인하세요. |
+| **순서 또는 캡션 불일치** | 미리보기가 원고와 다릅니다. 다른 부분을 확인할 때까지 저장하지 마세요. |
+| **허용되지 않은 HTML** | 안내에 나온 태그를 빼 달라고 하세요. 영상은 유튜브만 넣을 수 있습니다. |
+
+## 알아두세요
+
+- 사진 설명에는 `"` `&` `<` `>`를 쓸 수 없습니다. 티스토리가 `&quot;` 같은 글자로 바꾸기 때문입니다. 따옴표는 “ ”를 쓰세요.
+- 장식용 사진의 빈 설명은 티스토리가 지웁니다. 되도록 설명을 달아 주세요.
+- 대표이미지 선택은 다시 열면 풀릴 수 있습니다. 발행 전에 확인하세요.
+- 작업이 끝난 뒤 티스토리 글쓰기를 열면 "저장된 글이 있습니다"라는 창이 뜰 수 있습니다. 방금 넣은 글이 자동저장에 남은 것이니 취소해도 됩니다. 임시저장한 글은 그대로 있습니다.
+- 티스토리가 편집기를 바꾸거나 스킨 구조가 특이하면 확인 단계에서 멈출 수 있습니다.
+
+## 그 밖의 기능
+
+모두 읽기만 하며 블로그를 바꾸지 않습니다. 링크는 AI가 읽는 상세 지침입니다.
+
+- [글 보관과 검색](skills/tistory-via-ego/references/data.md): 내 글을 컴퓨터에 모아 두고 찾습니다.
+- [본문과 접근성 검사](skills/tistory-via-ego/references/frontend.md): 제목 구조, 사진 설명, 글자 대비를 봅니다.
+- [검색 노출·광고·속도 진단](skills/tistory-via-ego/references/seo.md): 스킨과 Lighthouse 결과를 분석합니다.
+
+---
+
+개발과 배포 방법은 [CONTRIBUTING.md](CONTRIBUTING.md)에 있습니다. [MIT 라이선스](LICENSE)로 배포하며, 티스토리와 Ego Lite의 공식 제품이 아닙니다.

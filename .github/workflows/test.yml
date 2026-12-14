@@ -1,0 +1,25 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: npm install --no-save --package-lock=false --ignore-scripts jsdom@27.3.0
+      - run: node --test tests/draft.test.cjs
+      - run: python -B -m unittest discover -s tests -p "test_*.py"
+      - run: python -B tools/check_release.py
