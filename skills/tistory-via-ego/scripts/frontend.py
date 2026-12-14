@@ -3,14 +3,22 @@
 import argparse
 import json
 import re
+import sys
 from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote
 
+from parse import VOID
+
 BODY = "[##_article_rep_desc_##]"
 TOKEN = re.compile(r"\[##_[A-Za-z0-9_.-]+?_##\]")
 GROUP = re.compile(r"<(/?)(s_[\w.-]+)\b[^>]*>", re.I)
+# Same rule as writer.mjs. Only a YouTube player inside Tistory's own video figure.
+VIDEO = re.compile(
+    r"https://www\.youtube(?:-nocookie)?\.com/embed/[\w-]{11}(?:\?start=\d+)?", re.ASCII
+)
+VIDEO_ATTRS = {"src", "width", "height", "title", "frameborder", "allowfullscreen"}
 RISKY = {
     "script",
     "object",
@@ -43,6 +51,7 @@ class Scan(HTMLParser):
         self.issues = []
         self.seen = Counter()
         self.alts = Counter()
+        self.stack = []
 
     def issue(self, code, level="error", line=None):
         self.issues.append(
@@ -93,6 +102,15 @@ class Scan(HTMLParser):
         a = dict(attrs)
         line = self.getpos()[0]
         self.seen[tag] += 1
+        parent = self.stack[-1] if self.stack else ("", None)
+        video = (
+            tag == "iframe"
+            and parent == ("figure", "video")
+            and VIDEO.fullmatch(a.get("src") or "")
+            and a.keys() <= VIDEO_ATTRS
+        )
+        if tag not in VOID:
+            self.stack.append((tag, a.get("data-ke-type")))
         if self.skin:
             for k, v in attrs:
                 self.tokens(v or "", tag + "." + k)
@@ -110,7 +128,7 @@ class Scan(HTMLParser):
                     self.issue("zoom_restricted", "warning")
             if tag == "link" and re.search(r"(?:^|/)style\.css(?:[?#]|$)", a.get("href") or ""):
                 self.seen["style_link"] += 1
-        elif tag in RISKY or tag in ("body", "html", "head") or tag.startswith("s_"):
+        elif (tag in RISKY and not video) or tag in ("body", "html", "head") or tag.startswith("s_"):
             self.issue("not_article_markup")
         if len(a) != len(attrs):
             self.issue("duplicate_attribute")
@@ -175,6 +193,10 @@ class Scan(HTMLParser):
             self.tables[-1][1 if tag == "caption" else 2] = True
 
     def handle_endtag(self, tag):
+        for i in range(len(self.stack) - 1, -1, -1):
+            if self.stack[i][0] == tag:
+                del self.stack[i:]
+                break
         if tag == "table" and self.tables:
             line, caption, headers = self.tables.pop()
             if not caption:
@@ -262,4 +284,8 @@ def main():
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        sys.exit(main())
+    except (OSError, ValueError) as e:
+        print(f"frontend.py: {type(e).__name__}: {e}", file=sys.stderr)
+        sys.exit(2)

@@ -1,14 +1,49 @@
 /** Pure helpers for composing and comparing drafts. No browser or file access. */
-import { createHash } from 'node:crypto'
-import { requireThat as check } from './common.mjs'
+import { basename, extname, isAbsolute } from 'node:path'
+import { hash, requireThat as check } from './common.mjs'
+import { confirmImages, validateAlt } from './images.mjs'
 
-export const hash = (s) => createHash('sha256').update(s).digest('hex')
+export { hash }
 export const safeName = (s) =>
   typeof s === 'string' && s.length > 0 && s === s.trim() && !/[\r\n\0]/.test(s)
 const tagSort = (tags) => [...tags].sort()
 export const sameTags = (a, b) => JSON.stringify(tagSort(a)) === JSON.stringify(tagSort(b))
 
-export function validateDraft({ title, category, tags = [], html }) {
+// A numbered empty paragraph marks where an uploaded photo belongs in the manuscript.
+const SLOT = /<p data-tc-photo="(\d+)"><\/p>/g
+const photoName = (file) => basename(file).normalize('NFC')
+export function validatePhotos(html, photos = []) {
+  const slots = [...html.matchAll(SLOT)].map((m) => Number(m[1]))
+  check(
+    Array.isArray(photos) &&
+      slots.length === photos.length &&
+      slots.every((n, i) => n === i + 1) &&
+      (html.match(/data-tc-photo/g) || []).length === slots.length,
+    '사진 자리 표시와 photos의 개수·번호(1부터 순서대로)를 맞추세요',
+  )
+  photos.forEach(({ file, alt, caption, width } = {}, i) => {
+    const label = i + 1 + '번째 사진: '
+    check(typeof file === 'string' && isAbsolute(file), label + '로컬 파일의 절대 경로 필요')
+    check(/^\.(png|webp|gif|jpe?g)$/i.test(extname(file)), label + '사진 형식 확인')
+    check(typeof alt === 'string', label + '대체텍스트 필요. 장식용만 alt에 빈 문자열을 쓰세요')
+    try {
+      validateAlt(alt)
+    } catch (e) {
+      throw Error(label + e.message)
+    }
+    check(caption === undefined || safeName(caption), label + '캡션은 한 줄로 쓰세요')
+    check(
+      width === undefined || (Number.isInteger(width) && width > 0),
+      label + '너비는 양의 정수',
+    )
+  })
+  check(
+    new Set(photos.map((x) => photoName(x.file))).size === photos.length,
+    '이름이 같은 사진이 있습니다. 파일 이름을 서로 다르게 바꾸세요',
+  )
+}
+
+export function validateDraft({ title, category, tags = [], html, photos }) {
   check(safeName(title), '한 줄 제목 필요')
   check(category === undefined || safeName(category), '카테고리 이름 확인')
   check(
@@ -22,18 +57,72 @@ export function validateDraft({ title, category, tags = [], html }) {
     typeof html === 'string' && html.trim() && !/\[##_|_##\]/.test(html),
     '본문이 비었거나 기존 첨부 토큰이 있습니다',
   )
+  validatePhotos(html, photos)
 }
 
-// Allow a short, plain-text outline as an alternative to hand-authored HTML.
-function escape(s) {
-  check(typeof s === 'string' && s.trim() && !s.includes('\0'), '빈 문단 또는 잘못된 입력')
-  return s
-    .trim()
+// Allow a short outline as an alternative to hand-authored HTML. Text never becomes markup.
+const entities = (s) =>
+  s
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
-    .replace(/\r\n?|\n/g, '<br />')
+function escape(s) {
+  check(typeof s === 'string' && s.trim() && !s.includes('\0'), '빈 문단 또는 잘못된 입력')
+  return entities(s.trim()).replace(/\r\n?|\n/g, '<br />')
+}
+const COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i
+const HREF = /^(?:https?:\/\/|mailto:|#)[^\s"<>]+$/i
+// Keep the spaces between fragments. Only a plain string is trimmed.
+function fragment(x) {
+  const part = typeof x === 'string' ? { text: x } : x
+  check(
+    part &&
+      typeof part.text === 'string' &&
+      part.text &&
+      !part.text.includes('\0') &&
+      Object.keys(part).every((k) => ['text', 'b', 'href', 'color', 'bg'].includes(k)),
+    '글 조각은 문자열 또는 {text, b, href, color, bg}로 쓰세요',
+  )
+  for (const k of ['color', 'bg'])
+    check(part[k] === undefined || COLOR.test(part[k]), '색상은 #ee2323 형식으로 쓰세요')
+  check(
+    part.href === undefined ||
+      (HREF.test(part.href) && !/[?&](?:credential|signature|access_token)=/i.test(part.href)),
+    '링크 주소를 확인하세요',
+  )
+  let out = entities(part.text).replace(/\r\n?|\n/g, '<br />')
+  if (part.b) out = '<b>' + out + '</b>'
+  const style = [part.color && 'color: ' + part.color, part.bg && 'background-color: ' + part.bg]
+    .filter(Boolean)
+    .join('; ')
+  if (style) out = '<span style="' + style + ';">' + out + '</span>'
+  return part.href ? '<a href="' + entities(part.href) + '">' + out + '</a>' : out
+}
+function inline(x) {
+  if (!Array.isArray(x)) return typeof x === 'string' ? escape(x) : fragment(x)
+  check(x.length && x.some((s) => (s?.text ?? s)?.trim?.()), '빈 문단 또는 잘못된 입력')
+  return x.map(fragment).join('')
+}
+const cell = (x) => (x === '' ? '' : escape(typeof x === 'number' ? String(x) : x))
+const list = (tag, items) =>
+  '<' + tag + '>' + items.map((s) => '<li>' + inline(s) + '</li>').join('') + '</' + tag + '>'
+
+export const VIDEO =
+  /^https:\/\/www\.youtube(?:-nocookie)?\.com\/embed\/[\w-]{11}(?:\?start=\d+)?$/
+function videoBlock(url) {
+  const id =
+    typeof url === 'string' &&
+    (/^[\w-]{11}$/.exec(url)?.[0] ||
+      /^https:\/\/(?:(?:www|m)\.)?(?:youtube(?:-nocookie)?\.com\/(?:watch\?(?:[^#]*&)?v=|embed\/|shorts\/)|youtu\.be\/)([\w-]{11})(?![\w-])/.exec(
+        url,
+      )?.[1])
+  check(id, '유튜브 주소 또는 11자 영상 ID를 확인하세요')
+  return (
+    '<figure data-ke-type="video" data-ke-style="alignCenter"><iframe src="https://www.youtube.com/embed/' +
+    id +
+    '" width="560" height="315" frameborder="0" allowfullscreen="true"></iframe></figure>'
+  )
 }
 function tableBlock({ caption, headers, rows }) {
   check(
@@ -47,7 +136,7 @@ function tableBlock({ caption, headers, rows }) {
   )
   const head = headers.map((x) => '<th scope="col">' + escape(x) + '</th>').join('')
   const body = rows
-    .map((row) => '<tr>' + row.map((x) => '<td>' + escape(x) + '</td>').join('') + '</tr>')
+    .map((row) => '<tr>' + row.map((x) => '<td>' + cell(x) + '</td>').join('') + '</tr>')
     .join('')
   return (
     '<div class="tc-scroll" role="region" aria-label="' +
@@ -64,7 +153,12 @@ function tableBlock({ caption, headers, rows }) {
 
 export function compose({ title, category, tags = [], blocks, toc = false }) {
   check(Array.isArray(blocks) && blocks.length, '문단이 필요합니다')
-  const headings = blocks.filter((b) => b && typeof b === 'object' && Object.hasOwn(b, 'heading'))
+  const photos = []
+  // Deeper headings stay out of the contents list.
+  const listed = (b) => (b.level ?? 3) <= 3
+  const headings = blocks.filter(
+    (b) => b && typeof b === 'object' && Object.hasOwn(b, 'heading') && listed(b),
+  )
   check(!toc || headings.length, '목차에 넣을 소제목이 없습니다')
   const menu = toc
     ? '<div role="navigation" aria-label="목차"><ol>' +
@@ -81,19 +175,41 @@ export function compose({ title, category, tags = [], blocks, toc = false }) {
     menu +
     blocks
       .map((b) => {
-        if (typeof b === 'string') return '<p data-ke-size="size16">' + escape(b) + '</p>'
+        if (typeof b === 'string' || Array.isArray(b))
+          return '<p data-ke-size="size16">' + inline(b) + '</p>'
+        const keys = b && typeof b === 'object' ? Object.keys(b) : []
+        const option = { heading: 'level', p: 'size' }
+        const main = keys.filter((k) => !Object.values(option).includes(k))
         check(
-          b && typeof b === 'object' && Object.keys(b).length === 1,
+          main.length === 1 && keys.every((k) => k === main[0] || k === option[main[0]]),
           '문단마다 형식 하나만 지정하세요',
         )
-        if (Object.hasOwn(b, 'heading'))
+        if (Object.hasOwn(b, 'heading')) {
+          const level = b.level ?? 3
+          check([2, 3, 4].includes(level), '소제목 단계는 2, 3, 4 중에서 고르세요')
           return (
-            '<h3 data-ke-size="size23"' +
-            (toc ? ' id="tc-part-' + ++seq + '"' : '') +
+            '<h' +
+            level +
+            ' data-ke-size="size' +
+            { 2: 26, 3: 23, 4: 20 }[level] +
+            '"' +
+            (toc && listed(b) ? ' id="tc-part-' + ++seq + '"' : '') +
             '>' +
             escape(b.heading) +
-            '</h3>'
+            '</h' +
+            level +
+            '>'
           )
+        }
+        if (Object.hasOwn(b, 'p')) {
+          check([undefined, 14, 16, 18].includes(b.size), '글자 크기는 14, 16, 18 중에서 고르세요')
+          return '<p data-ke-size="size' + (b.size ?? 16) + '">' + inline(b.p) + '</p>'
+        }
+        if (Object.hasOwn(b, 'image')) {
+          photos.push({ ...b.image })
+          return '<p data-tc-photo="' + photos.length + '"></p>'
+        }
+        if (Object.hasOwn(b, 'youtube')) return videoBlock(b.youtube)
         if (Object.hasOwn(b, 'table')) return tableBlock(b.table)
         if (Object.hasOwn(b, 'code')) {
           check(
@@ -109,15 +225,17 @@ export function compose({ title, category, tags = [], blocks, toc = false }) {
         if (Object.hasOwn(b, 'quote'))
           return (
             '<blockquote data-ke-style="style2"><p data-ke-size="size16">' +
-            escape(b.quote) +
+            inline(b.quote) +
             '</p></blockquote>'
           )
-        if (Array.isArray(b.list) && b.list.length)
-          return '<ul>' + b.list.map((s) => '<li>' + escape(s) + '</li>').join('') + '</ul>'
-        throw Error('지원 형식은 문자열, heading, quote, list, table, code입니다')
+        if (Array.isArray(b.list) && b.list.length) return list('ul', b.list)
+        if (Array.isArray(b.ol) && b.ol.length) return list('ol', b.ol)
+        throw Error(
+          '지원 형식은 문자열, 글 조각 배열, p, heading, quote, list, ol, table, code, image, youtube입니다',
+        )
       })
       .join('\n')
-  const draft = { title, category, tags, html }
+  const draft = { title, category, tags, html, ...(photos.length && { photos }) }
   validateDraft(draft)
   return draft
 }
@@ -154,6 +272,54 @@ export function insert(old, html, { before, after, replace } = {}) {
   )
   return value
 }
+
+// Move freshly uploaded photos from an otherwise empty body to their places in the manuscript.
+// Tokens are copied unchanged. The file name and description tie each one to its slot.
+export function weave(old, html, photos) {
+  validatePhotos(html, photos)
+  const found = tokens(old)
+  check(
+    !/\[##_|_##\]/.test(html) &&
+      !found
+        .reduce((s, t) => s.replace(t, () => ''), old)
+        .replace(/<\/?p[^>]*>|<br\s*\/?>|&nbsp;|\s/gi, ''),
+    '사진만 있는 새 본문에서만 배치할 수 있습니다',
+  )
+  check(found.length === photos.length, '올린 사진 수가 원고와 다릅니다')
+  const byName = new Map()
+  for (const token of found) {
+    const raw = /^\[##_Image\|(?:[^|]*\|){3}([\s\S]*)_##\]$/.exec(token)?.[1]
+    let meta
+    try {
+      meta = JSON.parse(raw)
+    } catch {
+      throw Error('사진 표기 형식이 바뀌었습니다. 배치를 중단합니다')
+    }
+    const name = unescapeEntities(String(meta.filename ?? '')).normalize('NFC')
+    check(name && !byName.has(name), '올린 사진의 파일 이름을 구분할 수 없습니다')
+    byName.set(name, { token, meta })
+  }
+  const ordered = photos.map(({ file, alt, caption }, i) => {
+    const hit = byName.get(photoName(file))
+    check(
+      hit &&
+        (hit.meta.alt ?? '') === alt &&
+        unescapeEntities(hit.meta.caption ?? '') === (caption ?? ''),
+      i + 1 + '번째 사진의 파일·대체텍스트·캡션이 원고와 다릅니다',
+    )
+    return hit.token
+  })
+  return html
+    .replace(SLOT, (_, n) => '<p>' + ordered[n - 1] + '</p>')
+    .replace(/\r\n?/g, '\n')
+}
+const unescapeEntities = (s) =>
+  s
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'")
+    .replaceAll('&amp;', '&')
 
 // Exclude only volatile CDN authentication fields from the second digest.
 function unsigned(paths) {
@@ -198,18 +364,16 @@ export function checkPreviews(title, desktop, mobile, { images = 0, files = 0, m
     ['모바일', mobile],
   ]) {
     check(
-      x.title.includes(title) && x.width > 0 && (x.textLength > 0 || x.images || x.files),
+      x.title.includes(title) && x.width > 0 && (x.textLength > 0 || x.images || x.files || x.videos),
       label + ' 본문 또는 제목 확인 필요',
     )
     check(x.textMatches === true, label + ' 미리보기 본문 불일치')
     if (media)
       check(
-        media.length === x.images &&
-          media.every(
-            (m, i) => m.alt !== null && m.key === x.media?.[i]?.key && m.alt === x.media[i].alt,
-          ),
+        media.length === x.images && confirmImages(media, x.media ?? []),
         label + ' 사진 순서 또는 대체텍스트 불일치',
       )
+    check(x.flowMatches === true, label + ' 글·사진·영상의 순서 또는 캡션 불일치')
     check(!x.layout?.clipped, label + ' 본문이 잘렸습니다')
     check(x.images >= images && x.files >= files, label + ' 첨부 누락')
     check(

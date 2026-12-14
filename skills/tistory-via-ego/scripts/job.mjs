@@ -1,0 +1,315 @@
+/**
+ * One command per request. Each opens its own tabs, prints one JSON result and closes them.
+ * job() covers the whole path: compose, enter, preview, save once, read back. Keeping the steps
+ * in one process means a ticket or an expected value never has to leave it.
+ */
+import { readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { failure, hash, origin, requireThat as check } from './common.mjs'
+import { compose, validateDraft } from './draft.mjs'
+import * as reader from './reader.mjs'
+import { writer } from './writer.mjs'
+
+const STEPS = ['compose', 'preview', 'save']
+const KEYS = 'until site replaceAutosave title category tags toc blocks html photos'.split(' ')
+
+function read(input, folder) {
+  const unknown = Object.keys(input).filter((k) => !KEYS.includes(k))
+  check(
+    !unknown.length,
+    '모르는 항목: ' + unknown.join(', ') + '. 쓸 수 있는 항목: ' + KEYS.join(', '),
+  )
+  check(STEPS.includes(input.until), 'until은 compose, preview, save 중 하나입니다')
+  check(!input.blocks !== !input.html, 'blocks와 html 중 하나만 쓰세요')
+  check(
+    !input.blocks || !input.photos,
+    'blocks를 쓸 때는 photos 대신 image 블록으로 사진을 넣으세요',
+  )
+  const { title, category, tags = [], toc, html } = input
+  const found = (x) =>
+    typeof x?.file === 'string' ? { ...x, file: resolve(folder, local(x.file)) } : x
+  const photos = input.photos?.map(found)
+  const blocks = input.blocks?.map((b) => (b?.image ? { ...b, image: found(b.image) } : b))
+  const draft = blocks
+    ? compose({ title, category, tags, toc, blocks })
+    : { title, category, tags, html, ...(photos && { photos }) }
+  validateDraft(draft)
+  return draft
+}
+// Never replace a file the user may have edited since.
+async function keepBoth(file, text) {
+  for (let n = 1; ; n++) {
+    const path = n === 1 ? file : file.replace(/\.json$/, '-' + n + '.json')
+    const old = await readFile(path, 'utf8').catch((e) => {
+      if (e.code !== 'ENOENT') throw e
+      return null
+    })
+    if (old === null) await writeFile(path, text, { flag: 'wx' })
+    if (old === null || old === text) return path
+  }
+}
+
+// Both files live in the system's temporary folder and hold digests and times, never a post.
+const state = (site, kind) => join(tmpdir(), 'tistory-via-ego-' + hash(site).slice(0, 16) + kind)
+// The blog has one autosave and one draft list, so only one job may write at a time.
+async function alone(site, work) {
+  const file = state(site, '.lock')
+  const held = async () => {
+    const [pid, age] = await Promise.all([
+      readFile(file, 'utf8').then(Number, () => 0),
+      stat(file).then(
+        (x) => Date.now() - x.mtimeMs,
+        () => 0,
+      ),
+    ])
+    if (age > 30 * 60000) return false
+    if (!pid) return age < 60000
+    try {
+      return process.kill(pid, 0)
+    } catch (e) {
+      return e.code === 'EPERM'
+    }
+  }
+  const take = () =>
+    writeFile(file, String(process.pid), { flag: 'wx' }).then(
+      () => true,
+      (e) => {
+        if (e.code === 'EEXIST') return false
+        throw e
+      },
+    )
+  if (!(await take())) {
+    const busy = await held()
+    if (!busy) await rm(file, { force: true })
+    if (busy || !(await take()))
+      throw failure('이 블로그에서 다른 글쓰기가 진행 중입니다. 끝난 뒤 다시 실행하세요', 'BUSY')
+  }
+  try {
+    return await work()
+  } finally {
+    await rm(file, { force: true }).catch(() => {})
+  }
+}
+
+// Tistory shows the autosave time in Korean time, to the minute.
+const instant = (text) => {
+  const [y, m, d, h, min] = text.match(/\d+/g).map(Number)
+  return Date.UTC(y, m - 1, d, h - 9, min)
+}
+// A preview leaves its text in the autosave, and so does reading a saved draft back. The time
+// only tells whether looking is worthwhile. The content decides whose autosave it is.
+async function isOurs(task, site, mine, savedAt) {
+  const time = instant(savedAt)
+  if (!mine?.outline || time < mine.from - 60000 || time > mine.to + 60000) return false
+  const p = await task.newPage()
+  try {
+    const found = await writer(p, site).autosaved()
+    return found?.title === mine.title && found.outline === mine.outline
+  } finally {
+    await p.close().catch(() => {})
+  }
+}
+async function enter(task, W, site, consent, last) {
+  try {
+    return await W.open({ replaceAutosave: consent })
+  } catch (e) {
+    // A quick run can close before Tistory autosaves. The old autosave is then still there, and
+    // the user has already given up that very one. Times show minutes only, so accept this just
+    // when that minute had passed before the run. Anything newer then shows a later time.
+    const known =
+      e.code === 'AUTOSAVE_PENDING' &&
+      last?.agreed === e.savedAt &&
+      instant(e.savedAt) + 60000 <= last.from
+    if (!known && !(e.savedAt && (await isOurs(task, site, last, e.savedAt)))) throw e
+    return W.open({ replaceAutosave: e.savedAt })
+  }
+}
+async function readBack(task, site, expected, mine) {
+  const view = async (options) => {
+    const V = writer(await task.newPage(), site)
+    return [V, await V.open({ view: true, ...options })]
+  }
+  let [V, { autosave }] = await view()
+  const { rows, complete } = await V.drafts()
+  check(
+    rows.some((x) => x.title === expected.title),
+    complete ? '임시저장함에 글이 보이지 않습니다' : '임시저장 목록을 끝까지 읽지 못했습니다',
+  )
+  // Loading the draft would replace an autosave that appeared since.
+  if (autosave) {
+    check(
+      await isOurs(task, site, { ...mine, to: Date.now() }, autosave),
+      '임시저장함에 제목은 있습니다. 다른 글이 자동저장되어 있어 본문은 열어 보지 않았습니다',
+    )
+    ;[V] = await view({ replaceAutosave: autosave })
+  }
+  return V.verify(expected)
+}
+
+async function run(path) {
+  const input = JSON.parse((await readFile(path, 'utf8')).replace(/^\uFEFF/, ''))
+  const draft = read(input, dirname(path))
+  const { title } = draft
+  if (input.until === 'compose') {
+    const file = await keepBoth(
+      path.replace(/(\.json)?$/i, '.draft.json'),
+      JSON.stringify(draft, null, 1),
+    )
+    return { ok: true, done: '원고만 만들었습니다', title, file }
+  }
+  const site = origin(input.site)
+  return alone(site, () => enterAndSave(site, input, draft, hash(path + '\n' + title)))
+}
+async function enterAndSave(site, input, draft, name) {
+  const { title } = draft
+  const last = await readFile(state(site, '.json'), 'utf8').then(JSON.parse, () => null)
+  const task = await globalThis.taskSpace('Tistory: ' + title)
+  const page = await task.newPage()
+  // A stopped run of the same post leaves its tabs open for inspection. This run replaces them.
+  for (const old of await task.pages())
+    if (old.label !== page.label) await old.close().catch(() => {})
+  const W = writer(page, site)
+  const from = Date.now()
+  // A plain yes covers one run. Saved in the file, it must not answer for a later autosave.
+  const consent = input.replaceAutosave === true ? last?.consumed !== name : input.replaceAutosave
+  const mine = () => ({ from, to: Date.now(), ...W.written() })
+  const note = (result, text) => (result.warnings = [...(result.warnings ?? []), text])
+  let result,
+    agreed = last?.agreed ?? null
+  try {
+    const { autosave } = await enter(task, W, site, consent, last)
+    agreed = autosave ?? agreed
+    const ticket = await W.stage(draft)
+    const checked = await W.review(ticket)
+    result = { ok: true, done: '미리보기까지 확인했습니다. 저장하지 않았습니다', title }
+    if (input.until === 'save') result = await saveOnce(task, site, W, ticket, checked, mine)
+    if (checked.warnings.length) result.warnings = checked.warnings
+    if (autosave && consent)
+      note(result, autosave + '에 자동저장되어 있던 글은 새 글로 바뀌었거나 곧 바뀝니다')
+  } catch (e) {
+    result = told(e)
+  }
+  // Whatever happens from here on, the outcome above stands.
+  if (W.touched())
+    await writeFile(
+      state(site, '.json'),
+      JSON.stringify({
+        ...mine(),
+        agreed,
+        consumed: input.replaceAutosave === true ? name : null,
+      }),
+    ).catch(() => {})
+  if (result.ok || !W.touched())
+    await task
+      .finish({ keep: [] })
+      .catch((e) => note(result, '작업 탭을 닫지 못했습니다: ' + e.message))
+  else result.space = task.spaceId
+  return result
+}
+async function saveOnce(task, site, W, ticket, checked, mine) {
+  const { title } = ticket
+  const unverified = (reason) => ({
+    ok: false,
+    code: 'SAVED_UNVERIFIED',
+    message:
+      '임시저장 버튼을 한 번 눌렀지만 저장된 글을 확인하지 못했습니다. 다시 저장하지 마세요. 원인: ' +
+      reason,
+    title,
+  })
+  try {
+    await W.save(ticket, checked)
+  } catch (e) {
+    // Any other error came before the button was pressed.
+    if (e.code !== 'SAVE_UNCERTAIN') throw e
+  }
+  try {
+    const back = await readBack(task, site, checked.expected, mine())
+    if (back.ok)
+      return { ok: true, done: '임시저장하고 다시 열어 원고와 같은 것을 확인했습니다', title }
+    const changed = back.changed.filter((x) => x !== 'preview')
+    if (!changed.length) return unverified('다시 연 글의 미리보기 확인 실패. ' + back.previewError)
+    return {
+      ok: false,
+      code: 'SAVED_DIFFERENT',
+      message: '임시저장했지만 다시 연 글이 원고와 다릅니다. 다시 저장하지 마세요',
+      title,
+      changed,
+    }
+  } catch (e) {
+    return unverified(e.message)
+  }
+}
+
+// Git Bash writes C:/work as /c/work, which Node on Windows reads as C:/c/work.
+const local = (file) =>
+  /^file:/.test(file)
+    ? fileURLToPath(file)
+    : process.platform === 'win32'
+      ? file.replace(/^\/([a-z])\//i, '$1:/')
+      : file
+// Errors are part of the result, so a caller reads one format whatever happened.
+const told = (e) => ({
+  ok: false,
+  code: e.code ?? 'STOPPED',
+  message: e.message,
+  ...Object.fromEntries(
+    ['savedAt', 'uploaded', 'total'].filter((k) => e[k] !== undefined).map((k) => [k, e[k]]),
+  ),
+})
+async function report(work) {
+  const result = await work.catch(told)
+  console.log(JSON.stringify(result, null, 1))
+  return result
+}
+async function reading(name, work) {
+  const task = await globalThis.taskSpace('Tistory: ' + name)
+  try {
+    return { ok: true, ...(await work(await task.newPage())) }
+  } finally {
+    await task.finish({ keep: [] }).catch(() => {})
+  }
+}
+
+/** Run a job file. */
+export const job = (file) => report(run(local(file)))
+/** Titles of the saved drafts. The autosave stays as it is. */
+export const drafts = (site) =>
+  report(
+    reading('임시저장 목록', async (p) => {
+      const V = writer(p, site)
+      const { autosave } = await V.open({ view: true })
+      const { rows, total, complete } = await V.drafts()
+      return { titles: rows.map((x) => x.title), total, complete, autosave }
+    }),
+  )
+/** One page of the post list, newest first. query searches titles. */
+export const posts = (site, { page = 1, query } = {}) =>
+  report(
+    reading('글 목록', async (p) => {
+      const { rows, total, next } = await reader.list(p, site, 'posts', { page, query })
+      const posts = rows.map((x) => ({
+        id: x.id,
+        title: x.title,
+        category: x.category,
+        visibility: x.visibility,
+        info: x.info,
+      }))
+      return { total, next, posts }
+    }),
+  )
+/** Append up to five public posts to a JSONL file. Posts already in it are skipped. */
+export const collect = (site, ids, file) =>
+  report(
+    reading('글 읽기', async (p) => {
+      await p.goto(origin(site) + '/')
+      const limit = Math.min(5, ids.length)
+      return { ...(await reader.collect(p, site, ids, local(file), { limit })), file: local(file) }
+    }),
+  )
+/** Close the tabs that a stopped job left open for inspection. */
+export async function close(space) {
+  await (await globalThis.taskSpace(space)).finish({ keep: [] })
+  console.log('닫았습니다')
+}

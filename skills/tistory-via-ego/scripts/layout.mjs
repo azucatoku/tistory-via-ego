@@ -22,7 +22,14 @@ export function measure({ target = 'article' } = {}) {
     lowContrast: 0,
     contrastUnknown: 0,
     contrastChecked: 0,
+    contrastAssumed: 0,
+    lowContrastAt: [],
   }
+  // Nothing painted behind the text means the browser canvas shows through. It is white unless
+  // the page opts into a dark scheme. Count these separately, because a parent frame may differ.
+  const dark =
+    /dark/.test(style(d.documentElement).colorScheme || '') &&
+    !!win.matchMedia?.('(prefers-color-scheme: dark)').matches
   for (const img of all('img')) {
     if (!img.hasAttribute('alt')) stats.missingAlt++
     else if (!img.alt.trim()) stats.emptyAlt++
@@ -86,6 +93,10 @@ export function measure({ target = 'article' } = {}) {
         }
       }
     }
+    if (bg === null && !unknown && !dark) {
+      bg = 1
+      if (fg !== null) stats.contrastAssumed++
+    }
     if (fg === null || bg === null || unknown) {
       stats.contrastUnknown++
       continue
@@ -93,10 +104,89 @@ export function measure({ target = 'article' } = {}) {
     const size = parseFloat(c.fontSize),
       large = size >= 24 || (size >= 18.667 && Number(c.fontWeight) >= 700)
     stats.contrastChecked++
-    if ((Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05) < (large ? 3 : 4.5))
+    if ((Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05) < (large ? 3 : 4.5)) {
       stats.lowContrast++
+      // A few words are enough to find the place.
+      const words = el.textContent.trim().replace(/\s+/g, ' ').slice(0, 14)
+      if (stats.lowContrastAt.length < 3 && !stats.lowContrastAt.includes(words))
+        stats.lowContrastAt.push(words)
+    }
   }
   return stats
+}
+
+// Self-contained as well. Reduce editor HTML or the open preview to one sequence of text, photos
+// and videos. Equal text and equal photo order can still hide a photo under the wrong heading.
+export function outline({ html, target, links = false }) {
+  const normalize = (s) => s.normalize('NFC').replace(/[\s\u200b\ufeff]/g, '')
+  // Uploads keep these two path segments in the editor and in the preview.
+  const upload = (src) => /(?:kage@|\/dna\/)([^/]+\/[^/]+)\//.exec(src || '')?.[1]
+  const decode = (s) => {
+    const t = document.createElement('textarea')
+    t.innerHTML = s
+    return t.value
+  }
+  let comparable = true
+  const attached = []
+  const describe = (token) => {
+    const kind = /^\[##_(\w+)\|/.exec(token)?.[1]
+    if (kind === 'Image') {
+      let caption = ''
+      try {
+        caption = JSON.parse(token.split('|').slice(4).join('|').slice(0, -4)).caption || ''
+      } catch {
+        comparable = false
+      }
+      return [
+        ['img', upload(token)],
+        ['text', decode(caption)],
+      ]
+    }
+    if (kind === 'ImageGrid')
+      return [...token.matchAll(/kage@[^/]+\/[^/]+\//g)].map((m) => ['img', upload(m[0])])
+    if (kind === 'ImageSlide') return [['slide', '']]
+    if (kind === 'File') return [['file', '']]
+    comparable = false
+    return []
+  }
+  let top
+  if (target === 'preview') {
+    const d = document.querySelector('iframe[srcdoc]')?.contentDocument
+    top = d?.querySelector('.contents_style') || d?.querySelector('.entry-content,.article-view')
+    if (!top) throw Error('스킨 본문 영역 확인 필요')
+  } else {
+    const t = document.createElement('template')
+    t.innerHTML = html.replace(
+      /\[##_[\s\S]*?_##\]/g,
+      (token) => '<i data-tc-token="' + (attached.push(describe(token)) - 1) + '"></i>',
+    )
+    top = t.content
+  }
+  const out = []
+  const add = ([kind, value]) => {
+    if (kind !== 'text') return out.push([kind, value])
+    const text = normalize(value)
+    if (text && out.at(-1)?.[0] === 'text') out.at(-1)[1] += text
+    else if (text) out.push(['text', text])
+  }
+  const go = (n) => {
+    if (n.nodeType === 3) return add(['text', n.nodeValue])
+    if (n.nodeType === 1) {
+      if (n.matches('script,style,noscript,template,.og-block,[data-ke-type=opengraph]')) return
+      if (n.dataset.tcToken) return attached[n.dataset.tcToken].forEach(add)
+      if (n.matches('.fileblock')) return add(['file', ''])
+      if (n.matches('.imageslideblock')) return add(['slide', ''])
+      if (n.tagName === 'FIGCAPTION' && n.closest('.imagegridblock')) return
+      const src = n.getAttribute('src')
+      if (n.tagName === 'IMG') return add(['img', upload(src) || src])
+      if (n.tagName === 'IFRAME')
+        return add(['video', /\/embed\/([\w-]{11})/.exec(src || '')?.[1] || src])
+      if (links && n.tagName === 'A') add(['link', n.getAttribute('href') || ''])
+    }
+    n.childNodes.forEach(go)
+  }
+  go(top)
+  return { items: JSON.stringify(out), comparable }
 }
 
 // A fresh, empty agent tab only. Never render the original skin or run supplied scripts.

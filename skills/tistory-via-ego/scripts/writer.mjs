@@ -7,6 +7,12 @@ import {
   click,
   cm,
   metadata,
+  assertNoDialog,
+  autosavedAt,
+  dialogFailure,
+  failure,
+  pendingDialog,
+  READY,
 } from './common.mjs'
 import {
   hash,
@@ -14,19 +20,37 @@ import {
   sameTags,
   validateDraft,
   insert,
+  weave,
+  VIDEO,
   fingerprint,
   compare,
   checkPreviews,
 } from './draft.mjs'
-import { imageKeys, confirmImages, validateAlt, setImageAlt } from './images.mjs'
-import { measure } from './layout.mjs'
-import { isAbsolute } from 'node:path'
+import { imageKeys, confirmImages, decorative, validateAlt, setImageAlt } from './images.mjs'
+import { measure, outline } from './layout.mjs'
+import { basename, isAbsolute } from 'node:path'
 import { stat } from 'node:fs/promises'
 const timeout = { timeout: 8000 }
+// Tistory offers to restore an autosave up to about 0.6 seconds after the editor is ready.
+const SETTLE = 1500
+const pause = (ms) => new Promise((r) => setTimeout(r, ms))
 // Resume only the draft begun in the same document. A reloaded draft is read-only.
+// The document itself records whether it may be written to, because a ticket can be copied.
 export function writer(p, site, session = null) {
   let active = session
+  // True once this tab may hold typed text. Such a tab is never closed as if it were empty.
+  let touched = !!session
   const documentId = () => p.evaluate(() => performance.timeOrigin)
+  const role = () => p.evaluate(() => document.documentElement.dataset.tcRole ?? null)
+  const setRole = (role, keep) =>
+    p.evaluate(
+      ({ role, keep }) => {
+        const { dataset } = document.documentElement
+        dataset.tcRole = role
+        if (keep) dataset.tcKeep = keep
+      },
+      { role, keep },
+    )
   site = origin(site)
   async function guard(title) {
     const url = await route(p, site, '/manage/newpost')
@@ -52,6 +76,8 @@ export function writer(p, site, session = null) {
     return m
   }
   async function editing(title) {
+    await assertNoDialog(p)
+    check((await role()) !== 'attempted', '이미 저장을 시도한 초안입니다. 다시 저장하지 마세요')
     check(
       active &&
         !active.attempted &&
@@ -85,19 +111,94 @@ export function writer(p, site, session = null) {
       '기존 작업 또는 복구된 초안이 있습니다',
     )
   }
-  async function open() {
-    check(
-      ['about:blank', 'chrome://newtab/', 'chrome://new-tab-page/'].includes(await p.url()),
-      '새 작업 탭에서만 실행',
-    )
-    await visit(p, site, '/manage/post')
-    await p.waitForSelector('#editor-mode-layer-btn-open', timeout)
+  // view opens a tab for reading saved drafts. It closes the restore prompt, which keeps the
+  // autosave. Typing replaces the autosave, and so does loading a saved draft into the editor,
+  // so both need replaceAutosave from the user.
+  async function open({ view = false, replaceAutosave = false, settle = SETTLE } = {}) {
+    // A tab that stopped at the restore prompt can continue once the user has agreed.
+    let dialog = await pendingDialog(p)
+    if (!dialog) {
+      check(
+        ['about:blank', 'chrome://newtab/', 'chrome://new-tab-page/'].includes(await p.url()),
+        '새 작업 탭에서만 실행',
+      )
+      await p.goto(site + '/manage/post', { waitUntil: 'domcontentloaded' })
+      // The prompt can interrupt this wait. Look for a dialog before believing the error.
+      const error = await p.waitForSelector(READY, timeout).then(
+        () => null,
+        (e) => e,
+      )
+      dialog = await pendingDialog(p)
+      for (const end = Date.now() + settle; !dialog && !error && Date.now() < end; ) {
+        await pause(100)
+        dialog = await pendingDialog(p)
+      }
+      if (!dialog) {
+        check(
+          new URL(await p.url()).origin === site,
+          '다른 사이트로 이동했습니다. 로그인 또는 주소 확인 필요',
+        )
+        if (error) throw error
+      }
+    }
+    let savedAt = null
+    // Consent names the autosave it was given for. A newer one needs a new answer.
+    const agreed = () => replaceAutosave === true || (savedAt && replaceAutosave === savedAt)
+    if (dialog) {
+      savedAt = autosavedAt(dialog.message)
+      if (!savedAt || !(view || agreed())) throw dialogFailure(dialog)
+      await p.dismissDialog()
+      await p.waitForSelector(READY, timeout)
+    }
     await blank()
-    return metadata(p)
+    await setRole(view ? 'view' : 'write', savedAt && !agreed() ? savedAt : null)
+    return { ...(await metadata(p)), view, autosave: savedAt }
   }
+  const digest = async (html) => {
+    const { items, comparable } = await p.evaluate(outline, { html, links: true })
+    return comparable ? hash(items) : null
+  }
+  // Read what the restore prompt offers, as digests. Accepting it keeps the autosave.
+  async function autosaved() {
+    try {
+      await open()
+      return null
+    } catch (e) {
+      if (e.code !== 'AUTOSAVE_PENDING') throw e
+      await p.acceptDialog()
+      await p.waitForFunction(
+        () => !!document.querySelector('textarea.textarea_tit')?.value,
+        undefined,
+        timeout,
+      )
+      await setRole('view', e.savedAt)
+      await changeMode(p, 'HTML')
+      await filled()
+      const { title } = await metadata(p)
+      return { savedAt: e.savedAt, title: hash(title), outline: await digest(await cm(p)) }
+    }
+  }
+  const filled = () =>
+    p.waitForFunction(
+      () => {
+        const value = document.querySelector('.cm-s-tistory-html')?.CodeMirror?.getValue()?.trim()
+        return !!value && !/^<p[^>]*>(?:&nbsp;|<br\s*\/?>)?<\/p>$/.test(value)
+      },
+      undefined,
+      timeout,
+    )
   async function drafts(loadTitle) {
-    if (loadTitle !== undefined) await blank()
-    else await guard()
+    if (loadTitle !== undefined) {
+      await blank()
+      const savedAt = await p.evaluate(() => document.documentElement.dataset.tcKeep)
+      if (savedAt)
+        throw failure(
+          savedAt +
+            '에 자동저장된 글이 있어 초안을 불러오지 않았습니다. 불러오면 그 내용이 사라집니다. 목록만 보려면 제목 없이 호출하고, 불러오려면 사용자에게 먼저 확인하세요',
+          'AUTOSAVE_PENDING',
+          { savedAt },
+        )
+    } else await guard()
     const value = await p.evaluate(() => document.querySelector('a.count').innerText.trim())
     check(/^\d+$/.test(value), '임시저장 개수 확인 필요')
     const n = Number(value)
@@ -150,12 +251,16 @@ export function writer(p, site, session = null) {
   async function begin(title) {
     check(safeName(title), '한 줄 제목 필요')
     await blank()
+    const state = await role()
+    check(state !== 'view', '조회용으로 연 탭입니다. 새 탭에서 open()으로 시작하세요')
+    check(state === 'write', '새 탭에서 open()을 먼저 실행하세요')
     const list = await drafts()
     check(
       list.complete && list.total < 100 && !list.rows.some((r) => r.title === title),
       '중복 제목 또는 미확인 목록',
     )
     await blank()
+    touched = true
     await p.fill('textarea.textarea_tit', title)
     await guard(title)
     active = {
@@ -188,6 +293,7 @@ export function writer(p, site, session = null) {
       m.category === name || m.category === name.replace(/\s*\(비공개\)$/, ''),
       '카테고리 대조 필요',
     )
+    active.category = m.category
     return m.category
   }
   async function tags(title, names) {
@@ -204,6 +310,7 @@ export function writer(p, site, session = null) {
     }
     const after = await guard(title)
     check(sameTags(after.tags, result), '태그 대조 실패')
+    active.tags = after.tags
     return after.tags
   }
   async function mode(title, name) {
@@ -212,45 +319,73 @@ export function writer(p, site, session = null) {
     return name
   }
   async function inspect(html) {
-    const result = await p.evaluate((h) => {
+    const result = await p.evaluate(({ h, video }) => {
       const tpl = document.createElement('template')
       tpl.innerHTML = h
       const body = tpl.content,
         ids = [...body.querySelectorAll('[id]')].map((x) => x.id)
       const missing = [...body.querySelectorAll('a[href^="#"]')]
-        .map((x) => decodeURIComponent(x.getAttribute('href').slice(1)))
-        .filter((id) => !ids.includes(id))
+        .map((x) => {
+          try {
+            return decodeURIComponent(x.getAttribute('href').slice(1))
+          } catch {
+            return null
+          }
+        })
+        .filter((id) => !ids.includes(id)).length
       const rawImages = [...body.querySelectorAll('img')].map((el) => [
         el.getAttribute('src'),
         el.getAttribute('alt'),
       ])
-      const bad = [...body.querySelectorAll('*')].some(
-        (e) =>
+      // Name the rule, tag and attribute. Never return values from the manuscript.
+      const found = new Set()
+      for (const e of body.querySelectorAll('*')) {
+        const tag = e.tagName.toLowerCase()
+        const note = (rule, name) => found.add('<' + tag + (name ? ' ' + name : '') + '> ' + rule)
+        if (e.tagName === 'IFRAME') {
+          if (
+            e.parentElement?.tagName !== 'FIGURE' ||
+            e.parentElement.dataset.keType !== 'video' ||
+            !new RegExp(video).test(e.getAttribute('src') || '') ||
+            [...e.attributes].some(
+              (a) => !/^(?:src|width|height|title|frameborder|allowfullscreen)$/.test(a.name),
+            )
+          )
+            note('유튜브 영상 형식만 허용')
+        } else if (
           !/^(P|DIV|SPAN|BR|HR|H[1-6]|B|I|EM|U|S|STRONG|DEL|SUP|SUB|SMALL|MARK|A|UL|OL|LI|BLOCKQUOTE|PRE|CODE|TABLE|THEAD|TBODY|TR|TH|TD|FIGURE|FIGCAPTION|IMG|DETAILS|SUMMARY|RUBY|RT|RP|INS|STRIKE|COLGROUP|COL|CAPTION|TFOOT|DL|DT|DD)$/u.test(
             e.tagName,
-          ) ||
-          [...e.attributes].some(
-            (a) =>
-              /^on|^srcdoc$|^srcset$/i.test(a.name) ||
-              (/^(href|src|xlink:href)$/i.test(a.name) &&
-                !/^(https?:\/\/|#|\/(?!\/)|mailto:)/i.test(a.value)) ||
-              (/^(?:href|src|data-src)$/i.test(a.name) &&
-                /[?&](?:credential|signature|access_token)=/i.test(a.value)) ||
-              (a.name === 'style' && /url\s*\(|expression\s*\(|@import/i.test(a.value)) ||
-              (a.name === 'data-ke-type' && a.value === 'html'),
-          ),
-      )
-      return {
-        rawImages,
-        bad,
-        missing,
-        ids: ids.length,
-        duplicates: ids.length !== new Set(ids).size,
+          )
+        )
+          note('허용하지 않는 태그')
+        for (const a of e.attributes) {
+          if (/^on|^srcdoc$|^srcset$/i.test(a.name)) note('실행·대체 주소 속성', a.name)
+          if (
+            /^(href|src|xlink:href)$/i.test(a.name) &&
+            !/^(https?:\/\/|#|\/(?!\/)|mailto:)/i.test(a.value)
+          )
+            note('인터넷 주소가 아님', a.name)
+          if (
+            /^(?:href|src|data-src)$/i.test(a.name) &&
+            /[?&](?:credential|signature|access_token)=/i.test(a.value)
+          )
+            note('만료되는 서명 주소', a.name)
+          if (a.name === 'style' && /url\s*\(|expression\s*\(|@import/i.test(a.value))
+            note('외부 자원을 부르는 스타일', a.name)
+          if (a.name === 'data-ke-type' && a.value === 'html') note('HTML 블록', a.name)
+        }
       }
-    }, html)
+      return { rawImages, bad: [...found], missing, duplicates: ids.length - new Set(ids).size }
+    }, { h: html, video: VIDEO.source })
     check(
-      !result.bad && !result.missing.length && !result.duplicates,
-      '허용되지 않은 HTML 또는 목차 오류',
+      !result.bad.length,
+      '허용되지 않은 HTML: ' +
+        result.bad.slice(0, 6).join(', ') +
+        (result.bad.length > 6 ? ' 외 ' + (result.bad.length - 6) + '종' : ''),
+    )
+    check(
+      !result.missing && !result.duplicates,
+      '목차 오류: 대상이 없는 링크 ' + result.missing + '개, 중복 id ' + result.duplicates + '개',
     )
     const originals = imageKeys(site, result.rawImages)
     check(
@@ -261,18 +396,60 @@ export function writer(p, site, session = null) {
   }
   async function stage(draft) {
     validateDraft(draft)
+    const photos = draft.photos ?? []
+    await localFiles(photos.map((x) => x.file))
     await blank()
     await inspect(draft.html)
     const ticket = await begin(draft.title)
-    if (draft.category) await category(draft.title, draft.category)
-    if (draft.tags?.length) await tags(draft.title, draft.tags)
-    await write(draft.title, draft.html)
+    try {
+      if (draft.category) await category(draft.title, draft.category)
+      if (draft.tags?.length) await tags(draft.title, draft.tags)
+      if (photos.length) await place(draft.title, draft.html, photos)
+      else await write(draft.title, draft.html)
+    } catch (e) {
+      // The title is already in the editor. Hand back the ticket so the caller can report it.
+      throw Object.assign(e, { code: e.code ?? 'STAGE_INCOMPLETE', ticket })
+    }
     return ticket
+  }
+  async function localFiles(files, image = true) {
+    for (const file of files) {
+      const found = isAbsolute(file) && (await stat(file).catch(() => null))
+      check(found && found.isFile(), '파일을 찾을 수 없습니다. 로컬 절대 경로 필요: ' + basename(file))
+      if (image) check(/\.(png|webp|gif|jpg|jpeg)$/i.test(file), '사진 형식 확인')
+    }
+  }
+  // Upload every photo in basic mode first. HTML mode drops photos uploaded there.
+  async function place(title, html, photos) {
+    await attach(
+      title,
+      photos.map((x) => x.file),
+    )
+    const names = await p.evaluate(() =>
+      [
+        ...document
+          .querySelector('#editor-tistory_ifr')
+          .contentDocument.querySelectorAll('figure[data-ke-type=image] img'),
+      ].map((el) => (el.dataset.filename || '').normalize('NFC')),
+    )
+    for (const { file, alt, caption, width } of photos) {
+      const index = names.indexOf(basename(file).normalize('NFC'))
+      check(
+        index !== -1 && names.lastIndexOf(basename(file).normalize('NFC')) === index,
+        '올린 사진을 찾을 수 없습니다: ' + basename(file),
+      )
+      await picture(title, index, { alt, caption, width })
+    }
+    await mode(title, 'HTML')
+    const old = await cm(p)
+    return replaceBody(title, old, weave(old, html, photos))
   }
   async function write(title, html, options = {}) {
     await mode(title, 'HTML')
     const old = await cm(p)
-    const value = insert(old, html, options)
+    return replaceBody(title, old, insert(old, html, options))
+  }
+  async function replaceBody(title, old, value) {
     const originals = await inspect(value)
     await editing(title)
     check((await cm(p)) === old, '작업 중 본문이 변경되었습니다')
@@ -281,10 +458,15 @@ export function writer(p, site, session = null) {
     await p.keyboard.paste(value)
     check((await cm(p)) === value, '붙여넣기 결과 불일치')
     active.originals = originals
+    // What was meant to be in the editor. Mode switches may change the markup, not this.
+    active.outline = await digest(value)
     return { length: value.length, hash: hash(value) }
   }
+  // Edits made inside the rich editor have no manuscript to compare with.
+  const edited = () => (active.outline = null)
   async function template(title, name) {
     await mode(title, '기본모드')
+    edited()
     const content = () =>
       p.evaluate(() => document.querySelector('#editor-tistory_ifr').contentDocument.body.innerHTML)
     const old = await content()
@@ -313,52 +495,68 @@ export function writer(p, site, session = null) {
   }
   async function spellcheck(title) {
     await mode(title, '기본모드')
+    edited()
     return click(p, 'loc=role:button[name="맞춤법"]', '맞춤법 검사 시작')
   }
   async function attach(title, files, { image = true } = {}) {
     check(Array.isArray(files) && files.length, '첨부 목록 필요')
-    for (const file of files) {
-      check(isAbsolute(file) && (await stat(file)).isFile(), '로컬 파일 절대 경로 필요')
-      if (image) check(/\.(png|webp|gif|jpg|jpeg)$/i.test(file), '사진 형식 확인')
-    }
+    await localFiles(files, image)
     await mode(title, '기본모드')
+    edited()
     const result = []
     for (const file of files) {
-      await editing(title)
-      const selector = image ? 'figure img' : 'figure[data-ke-type=file]:not(:has(button))'
-      const n = await p.evaluate(
-        (s) =>
-          document.querySelector('#editor-tistory_ifr').contentDocument.querySelectorAll(s).length,
-        selector,
-      )
-      await click(p, 'loc=role:button[name="첨부"]', '첨부 파일 선택')
-      const pending = p.waitForFileChooser({ timeout: 6000 })
-      await click(p, image ? 'text="사진"' : 'text="파일"', '첨부 유형 선택')
-      const chooser = await pending
-      await editing(title)
-      const r = await chooser.setFiles(file)
-      check(!r.dialog, '업로드 안내 확인 필요')
-      await p.waitForFunction(
-        ({ n, selector, image }) => {
-          const nodes = [
-            ...document
-              .querySelector('#editor-tistory_ifr')
-              .contentDocument.querySelectorAll(selector),
-          ]
-          return (
-            nodes.length === n + 1 &&
-            (!image || nodes.every((x) => x.naturalWidth > 0)) &&
-            /(^|\n)0개의 파일을 업로드 중입니다\./.test(document.body.innerText)
-          )
-        },
-        { n, selector, image },
-        { timeout: 20000 },
-      )
-      const key = image ? 'images' : 'files'
-      active[key] = Math.max((active[key] || 0) + 1, n + 1)
-      result.push(n + 1)
+      await upload(title, file, image, result).catch((e) => {
+        throw failure(
+          files.length +
+            '개 중 ' +
+            result.length +
+            '개까지 올린 뒤 멈췄습니다(' +
+            basename(file) +
+            '). 이 탭에서 저장하거나 다시 올리지 마세요. 원인: ' +
+            e.message,
+          'UPLOAD_INCOMPLETE',
+          { uploaded: result.length, total: files.length },
+        )
+      })
     }
     return result
+  }
+  async function upload(title, file, image, result) {
+    await editing(title)
+    const selector = image ? 'figure img' : 'figure[data-ke-type=file]:not(:has(button))'
+    const n = await p.evaluate(
+      (s) =>
+        document.querySelector('#editor-tistory_ifr').contentDocument.querySelectorAll(s).length,
+      selector,
+    )
+    await click(p, 'loc=role:button[name="첨부"]', '첨부 파일 선택')
+    const pending = p.waitForFileChooser({ timeout: 6000 })
+    await click(p, image ? 'text="사진"' : 'text="파일"', '첨부 유형 선택')
+    const chooser = await pending
+    await editing(title)
+    const r = await chooser.setFiles(file)
+    check(!r.dialog, '업로드 안내 확인 필요')
+    await p.waitForFunction(
+      ({ n, selector, image }) => {
+        const d = document.querySelector('#editor-tistory_ifr').contentDocument
+        const nodes = [...d.querySelectorAll(selector)]
+        // The picture shows from a local blob before the upload has even started.
+        return (
+          nodes.length === n + 1 &&
+          !d.querySelector('.uploading') &&
+          (!image ||
+            nodes.every(
+              (x) => x.naturalWidth > 0 && /^https?:/.test(x.getAttribute('src') || ''),
+            )) &&
+          /(^|\n)0개의 파일을 업로드 중입니다\./.test(document.body.innerText)
+        )
+      },
+      { n, selector, image },
+      { timeout: 45000 },
+    )
+    const key = image ? 'images' : 'files'
+    active[key] = Math.max((active[key] || 0) + 1, n + 1)
+    result.push(n + 1)
   }
   async function alt(title, index, value) {
     validateAlt(value)
@@ -375,6 +573,7 @@ export function writer(p, site, session = null) {
     check(Number.isInteger(index) && index >= 0, '단일 사진 번호 확인')
     check(!align || ['alignLeft', 'alignCenter', 'alignRight'].includes(align), '정렬값 오류')
     check(width === undefined || (Number.isInteger(width) && width > 0), '너비는 양의 정수')
+    edited()
     const sel = 'figure[data-ke-type=image] img >> nth=' + index
     await p.hover(sel, { label: '단일 사진 선택 확인' })
     if (representative) {
@@ -430,6 +629,7 @@ export function writer(p, site, session = null) {
       Number.isInteger(from) && Number.isInteger(to) && from !== to && sizes[from] && sizes[to],
       '단일 사진 번호 오류',
     )
+    edited()
     const [width, height] = sizes[to]
     const count = () =>
       p.evaluate(
@@ -498,6 +698,7 @@ export function writer(p, site, session = null) {
           width: f.offsetWidth,
           textLength: root.innerText.length,
           textMatches,
+          videos: root.querySelectorAll('iframe').length,
           imageRows: imgs.map((el) => [el.getAttribute('src'), el.getAttribute('alt')]),
           images: imgs.length,
           unloaded: imgs.filter((x) => !x.complete || !x.naturalWidth).length,
@@ -542,6 +743,9 @@ export function writer(p, site, session = null) {
     }
     const { imageRows, ...result } = await inspectPreview()
     result.layout = await p.evaluate(measure, { target: 'preview' })
+    const wanted = await p.evaluate(outline, { html: await cm(p) })
+    const shown = await p.evaluate(outline, { target: 'preview' })
+    result.flowMatches = wanted.comparable ? wanted.items === shown.items : result.textMatches
     await click(p, 'loc=role:button[name="닫기"]', '미리보기 닫기')
     await p.waitForFunction(() => !document.querySelector('iframe[srcdoc]'), undefined, timeout)
     result.media = imageKeys(site, imageRows)
@@ -577,12 +781,36 @@ export function writer(p, site, session = null) {
     }
     await mode(title, 'HTML')
     const expected = await proof(title)
+    check(
+      (!active.outline || active.outline === (await digest(await cm(p)))) &&
+        expected.category === (active.category ?? '카테고리') &&
+        sameTags(expected.tags, active.tags ?? []),
+      '편집기의 글·분류·태그가 입력한 원고와 다릅니다. 저장하지 마세요',
+    )
     expected.media = media
+    expected.files = active.files
     const desktop = await preview(title)
     const mobile = await preview(title, { mobile: true })
     checkPreviews(title, desktop, mobile, { ...active, media })
     check(hash(await cm(p)) === expected.hash, '미리보기 중 본문 변경')
-    return { expected, desktop, mobile }
+    const silent = media.filter(decorative).length
+    const warnings = []
+    if (silent)
+      warnings.push(
+        '장식용 사진 ' +
+          silent +
+          '장: 티스토리가 빈 대체텍스트를 지워 공개 글에는 설명이 없는 사진으로 남습니다',
+      )
+    if (desktop.layout.lowContrast || mobile.layout.lowContrast)
+      warnings.push(
+        '글자가 배경과 잘 구분되지 않는 곳 ' +
+          Math.max(desktop.layout.lowContrast, mobile.layout.lowContrast) +
+          '곳: ' +
+          [...new Set([...desktop.layout.lowContrastAt, ...mobile.layout.lowContrastAt])]
+            .map((s) => '“' + s + '”')
+            .join(', '),
+      )
+    return { expected, desktop, mobile, warnings }
   }
   async function save(ticket, reviewed) {
     const { title, before } = ticket
@@ -605,6 +833,7 @@ export function writer(p, site, session = null) {
     )
     const expected = await proof(title)
     expected.media = seen.media
+    expected.files = seen.files
     const matches = compare(seen, expected)
     check(matches.ok && matches.byteExact, '미리보기 이후 내용 변경. 다시 검토하세요')
     check(
@@ -623,49 +852,65 @@ export function writer(p, site, session = null) {
     )
     await editing(title)
     check(hash(await cm(p)) === expected.hash, '저장 직전 본문 변경')
+    // Claim the only attempt in the document. A copied ticket or a second call finds it taken.
+    check(
+      await p.evaluate(() => {
+        const { dataset } = document.documentElement
+        if (dataset.tcRole !== 'write') return false
+        dataset.tcRole = 'attempted'
+        return true
+      }),
+      '이미 저장을 시도한 초안입니다. 다시 저장하지 마세요',
+    )
     active.attempted = true
     ticket.attempted = true
-    const r = await click(p, 'a.action:text-is("임시저장")', '임시저장 한 번 실행')
-    check(!r.dialog, '저장 안내 확인 필요. 다시 누르지 마세요')
-    await p.waitForFunction(
-      (n) => Number(document.querySelector('a.count')?.innerText) === n,
-      before + 1,
-      { timeout: 15000 },
-    )
+    try {
+      const r = await click(p, 'a.action:text-is("임시저장")', '임시저장 한 번 실행', {
+        dialog: true,
+      })
+      check(!r.dialog, '저장 안내 확인 필요')
+      await p.waitForFunction(
+        (n) => Number(document.querySelector('a.count')?.innerText) === n,
+        before + 1,
+        { timeout: 15000 },
+      )
+    } catch (e) {
+      throw failure(
+        '임시저장 결과를 확인하지 못했습니다. 다시 누르지 말고 새 조회용 탭에서 목록을 확인하세요. 원인: ' +
+          e.message,
+        'SAVE_UNCERTAIN',
+      )
+    }
     return expected
   }
   async function verify(expected) {
     check(expected.site === site, '블로그 불일치')
     await drafts(expected.title)
     await changeMode(p, 'HTML')
-    await p.waitForFunction(
-      () => {
-        const value = document.querySelector('.cm-s-tistory-html')?.CodeMirror?.getValue()?.trim()
-        return !!value && !/^<p[^>]*>(?:&nbsp;|<br\s*\/?>)?<\/p>$/.test(value)
-      },
-      undefined,
-      timeout,
-    )
+    await filled()
     const actual = await proof(expected.title)
     const result = { ...compare(expected, actual), actual }
-    if (expected.media?.length) {
+    const media = expected.media ?? []
+    let altOk = null
+    try {
       const desktop = await preview(expected.title)
       const mobile = await preview(expected.title, { mobile: true })
-      const altOk =
-        confirmImages(expected.media, desktop.media) && confirmImages(expected.media, mobile.media)
+      altOk = confirmImages(media, desktop.media) && confirmImages(media, mobile.media)
       if (!altOk) result.changed.push('imageAltOrOrder')
-      try {
-        checkPreviews(expected.title, desktop, mobile, { media: expected.media })
-      } catch {
-        result.ok = false
-        if (altOk) result.changed.push('preview')
-      }
-      result.altOk = altOk
+      checkPreviews(expected.title, desktop, mobile, { media, files: expected.files })
+    } catch (e) {
+      result.ok = false
+      result.previewError = e.message
+      if (altOk !== false) result.changed.push('preview')
     }
+    if (media.length && altOk !== null) result.altOk = altOk
     return result
   }
   return {
     open,
+    autosaved,
+    touched: () => touched,
+    written: () => active && { title: hash(active.title), outline: active.outline ?? null },
     blank,
     drafts,
     begin,

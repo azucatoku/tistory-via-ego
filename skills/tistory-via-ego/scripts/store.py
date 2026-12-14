@@ -8,7 +8,7 @@ import re
 import sqlite3
 import sys
 from collections import Counter
-from datetime import datetime
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from statistics import median
 from urllib.parse import urlsplit
@@ -143,6 +143,27 @@ def ingest(db, path):
     return dict(records=count, added=added)
 
 
+# Compare instants. Tistory publishes in KST while captures are stored in UTC.
+WHEN = "COALESCE(instant(published),instant(captured))"
+KST = timezone(timedelta(hours=9))
+
+
+def instant(text):
+    # A publication time without an offset was written by hand and means Korean time.
+    try:
+        t = datetime.fromisoformat((text or "").strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (t if t.tzinfo else t.replace(tzinfo=KST)).timestamp()
+
+
+def kst_midnight(day):
+    try:
+        return instant(date.fromisoformat(day).isoformat())
+    except ValueError:
+        raise ValueError(f"dates must be YYYY-MM-DD: {day}") from None
+
+
 def select(db, a):
     conditions = []
     args = []
@@ -153,8 +174,8 @@ def select(db, a):
             args.append(val)
     for op, val in [(">=", a.since), ("<", a.before)]:
         if val:
-            conditions.append("COALESCE(published,captured) " + op + " ?")
-            args.append(val)
+            conditions.append(f"{WHEN} {op} ?")
+            args.append(kst_midnight(val))
     if a.tag:
         conditions.append("EXISTS(SELECT 1 FROM tags WHERE tags.v=p.v AND data=?)")
         args.append(dump(a.tag))
@@ -170,7 +191,7 @@ def select(db, a):
     sql = (
         f"SELECT * FROM {table} p"
         + where
-        + " ORDER BY COALESCE(published,captured) DESC,captured DESC"
+        + f" ORDER BY {WHEN} DESC,captured DESC"
     )
     if a.limit:
         if a.limit < 1:
@@ -259,8 +280,11 @@ def main():
         for path in a.files:
             print(dump(ingest(db, path)))
         return
+    if not Path(a.db).is_file():
+        raise FileNotFoundError(f"no database at {a.db}. Run import first")
     db = sqlite3.connect(Path(a.db).resolve().as_uri() + "?mode=ro", uri=True)
     db.row_factory = sqlite3.Row
+    db.create_function("instant", 1, instant, deterministic=True)
     rows = select(db, a)
     if a.cmd == "profile":
         if not a.site or not a.source:
@@ -272,7 +296,16 @@ def main():
                 dump(
                     {
                         k: r[k]
-                        for k in ("site", "id", "title", "source", "category", "v", "captured")
+                        for k in (
+                            "site",
+                            "id",
+                            "title",
+                            "source",
+                            "category",
+                            "published",
+                            "v",
+                            "captured",
+                        )
                     }
                 )
             )
@@ -329,4 +362,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyError as e:
+        sys.exit(f"store.py: missing field {e}")
+    except (OSError, ValueError, sqlite3.Error) as e:
+        sys.exit(f"store.py: {type(e).__name__}: {e}")
