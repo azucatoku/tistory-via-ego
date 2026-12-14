@@ -3,8 +3,15 @@ import { imageKeys } from './images.mjs'
 import { measure, outline } from './layout.mjs'
 
 const timeout = { timeout: 8000 }
-/** Open the skin preview of the post in this editor tab, read it and close it again. */
+/**
+ * Open the skin preview of the post in this editor tab, read it and close it again. A photo that
+ * was uploaded a moment ago may fail to appear once, and only asking for it again helps.
+ */
 export async function showPreview(p, site, title, { mobile = false } = {}) {
+  const first = await look(p, site, title, mobile)
+  return first.unloaded || first.overflow ? look(p, site, title, mobile) : first
+}
+async function look(p, site, title, mobile) {
   // The title arrives before the article does. The page may also be drawn a second time, and
   // always is after switching to mobile. Read it once the same page has stayed for a moment.
   const drawn = async (narrow) => {

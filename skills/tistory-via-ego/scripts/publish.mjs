@@ -14,7 +14,7 @@ import {
   removeTag,
   requireThat as check,
 } from './common.mjs'
-import { fragile, rewrite, safeName, sameTags, stable } from './draft.mjs'
+import { fragile, rewrite, safeName, sameTags, stable, tagKey, uniqueTags } from './draft.mjs'
 import { decode } from './html.mjs'
 import { outline } from './layout.mjs'
 import { showPreview } from './preview.mjs'
@@ -234,8 +234,8 @@ export async function planEdit(p, site, id, { replace, ...wish }) {
     wish.tags === undefined ||
       (Array.isArray(wish.tags) &&
         wish.tags.length <= 10 &&
-        new Set(wish.tags).size === wish.tags.length &&
-        wish.tags.every((s) => safeName(s) && !/[#,]/.test(s))),
+        wish.tags.every((s) => safeName(s) && !/[#,]/.test(s)) &&
+        uniqueTags(wish.tags)),
     'tags는 남길 태그 전체를 중복 없이 10개까지 적습니다',
   )
   await checkOptions(wish)
@@ -320,11 +320,9 @@ async function finishEdit(p, site, { id, original, wish }, html) {
   if (wish.category !== undefined && wish.category !== category)
     category = await pickCategory(p, wish.category)
   const tags = wish.tags ?? original.tags
-  for (const name of original.tags.filter((x) => !tags.includes(x))) await removeTag(p, name)
-  await addTags(
-    p,
-    tags.filter((x) => !original.tags.includes(x)),
-  )
+  const without = (all, others) => all.filter((x) => !others.map(tagKey).includes(tagKey(x)))
+  for (const name of without(original.tags, tags)) await removeTag(p, name)
+  await addTags(p, without(tags, original.tags))
   const wanted = { title: wish.title ?? original.title, category, tags, html: html ?? original.html }
   const m = await metadata(p)
   check(
