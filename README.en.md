@@ -63,7 +63,7 @@ Both are off. To use them, create `.tistory-via-ego.json` in your home folder yo
 { "https://blog.example.invalid": { "publish": true, "edit": true } }
 ```
 
-Posts are published privately unless you say public. You can also set the thumbnail, topic and comments. For a published post the agent can change wording, title, category, tags, thumbnail, topic and comments. It backs up the original, shows you each change and applies it to the live post only after you agree.
+Posts are published privately unless you say public. You can also set the thumbnail, topic and comments. For a published post the agent can change wording, title, category, tags, thumbnail, topic and comments. It backs up the original, shows you each change and applies it to the live post only after you agree. Visibility and the original date stay. Wording is not changed in posts that contain scripts or slides, because the HTML editor can damage them.
 
 ## If it stops
 

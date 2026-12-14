@@ -14,10 +14,11 @@ import {
   removeTag,
   requireThat as check,
 } from './common.mjs'
-import { rewrite, safeName, sameTags, stable } from './draft.mjs'
+import { fragile, rewrite, safeName, sameTags, stable } from './draft.mjs'
+import { decode } from './html.mjs'
 import { outline } from './layout.mjs'
 import { showPreview } from './preview.mjs'
-import { post } from './reader.mjs'
+import { openEditor, post } from './reader.mjs'
 
 const NAME = '.tistory-via-ego.json'
 const SWITCH = { publish: '발행', edit: '기존 글 수정' }
@@ -155,17 +156,29 @@ export async function choose(p, visibility) {
   for (const end = Date.now() + 5000; ; await new Promise((x) => setTimeout(x, 100))) {
     const now = await panel(p)
     const date = visibility === 'public' ? now.date === '현재' : !now.date
-    if (now.chosen === RADIO[visibility] && now.button === BUTTON[visibility] && date) return
+    if (now.chosen === RADIO[visibility] && now.button === BUTTON[visibility] && date) return now
     check(
       Date.now() < end,
       '발행 화면의 공개 범위나 발행일이 요청과 다릅니다. 발행하지 않았습니다',
     )
   }
 }
-// One press. Leaving the editor is the only sign that the blog accepted it.
-export async function press(p, visibility) {
+// Leave nothing half done on the screen. A panel set to public is one stray click from public.
+export const closePanel = (p) =>
+  p
+    .evaluate(() => !!document.querySelector('#unpublish-btn'))
+    .then((open) => open && click(p, '#unpublish-btn', '발행 정보 닫기'))
+    .catch(() => {})
+// One press, and only while the panel still shows what was checked. Leaving the editor is the
+// only sign that the blog accepted it.
+export async function press(p, agreed) {
+  const now = await panel(p)
+  check(
+    ['chosen', 'button', 'date'].every((k) => now[k] === agreed[k]),
+    '누르기 직전에 공개 범위나 발행일이 바뀌었습니다. 누르지 않았습니다',
+  )
   try {
-    const r = await click(p, '#publish-btn', BUTTON[visibility] + ' 한 번 실행', { dialog: true })
+    const r = await click(p, '#publish-btn', now.button + ' 한 번 실행', { dialog: true })
     check(!r.dialog, '안내 창이 열렸습니다: ' + r.dialog?.message)
     for (const end = Date.now() + 20000; ; await new Promise((x) => setTimeout(x, 300))) {
       const path = new URL(await p.url()).pathname
@@ -181,18 +194,22 @@ export async function press(p, visibility) {
   }
 }
 
+// The same HTML apart from how characters are spelled and how attachments are signed.
+const canonical = (html) => decode(stable(html)).replaceAll('\u00a0', ' ').trim()
 const digest = async (p, html) => {
   const { items, comparable } = await p.evaluate(outline, { html, links: true })
   return comparable ? hash(items) : hash(stable(html))
 }
 /** Read a post back from its edit screen and compare it with what was meant to be there. */
-export async function confirmPost(p, site, id, wanted) {
+export async function confirmPost(p, site, id, wanted, { exact = false } = {}) {
   const found = await post(p, site, id, 'editor')
   const same =
     found.title === wanted.title &&
     found.category === wanted.category &&
     sameTags(found.tags, wanted.tags) &&
-    (await digest(p, found.html)) === (await digest(p, wanted.html))
+    (exact
+      ? canonical(found.html) === canonical(wanted.html)
+      : (await digest(p, found.html)) === (await digest(p, wanted.html)))
   if (!same || !Object.keys(wanted.panel ?? {}).length) return same
   const shown = await peek(p)
   return Object.keys(wanted.panel).every((k) => shown[k] === wanted.panel[k])
@@ -200,7 +217,8 @@ export async function confirmPost(p, site, id, wanted) {
 // Opening the panel and cancelling it changes nothing.
 async function peek(p) {
   await openPanel(p)
-  const shown = await readPanel(p)
+  const { chosen, button, date = null } = await panel(p)
+  const shown = { ...(await readPanel(p)), chosen, button, date }
   await click(p, '#unpublish-btn', '발행 정보 닫기')
   return shown
 }
@@ -222,35 +240,81 @@ export async function planEdit(p, site, id, { replace, ...wish }) {
   )
   await checkOptions(wish)
   const original = await post(p, site, id, 'editor')
+  if (replace) {
+    const parts = fragile(original.html)
+    check(
+      !parts.length,
+      '이 글에는 HTML로 바꾸면 손상될 수 있는 요소가 있어 문구를 고치지 않습니다: ' + parts.join(', '),
+    )
+  }
   const next = replace ? rewrite(original.html, replace) : { html: original.html, changes: [] }
   const changes = [...next.changes]
-  // Tistory gives a post the default topic of its new category, so a move needs the panel too.
-  const panelToo = [...Object.keys(PANEL), 'category'].some((k) => wish[k] !== undefined)
-  original.panel = panelToo ? await peek(p) : null
-  if (panelToo) checkTopic(original.panel, wish.topic)
-  const add = (item, before, after) => {
-    if (JSON.stringify(before) !== JSON.stringify(after)) changes.push({ item, before, after })
-  }
-  for (const k of Object.keys(INFO)) if (wish[k] !== undefined) add(INFO[k], original[k], wish[k])
-  for (const k of ['topic', 'comments'])
-    if (wish[k] !== undefined) add(PANEL[k], original.panel[k], k === 'topic' ? bare(wish[k]) : wish[k])
+  const before = (original.panel = await peek(p))
+  const visibility = Object.keys(RADIO).find((k) => RADIO[k] === before.chosen)
+  check(
+    visibility && before.button === BUTTON[visibility],
+    '보호 글이나 예약 글은 고치지 않습니다',
+  )
+  original.visibility = visibility
+  checkTopic(before, wish.topic)
+  const add = (item, before, after) => changes.push({ item, before, after })
+  if (wish.title !== undefined && wish.title !== original.title)
+    add(INFO.title, original.title, wish.title)
+  // The editor shows the word "category" itself when a post has none.
+  if (wish.category !== undefined && wish.category !== original.category)
+    add(INFO.category, original.category === '카테고리' ? '분류 없음' : original.category, wish.category)
+  if (wish.tags && !sameTags(wish.tags, original.tags)) add(INFO.tags, original.tags, wish.tags)
+  const topic = wish.topic === undefined ? undefined : bare(wish.topic)
+  if (topic !== undefined && topic !== before.topic) add(PANEL.topic, before.topic, topic)
+  if (wish.comments !== undefined && wish.comments !== before.comments)
+    add(PANEL.comments, before.comments, wish.comments)
   const picture = wish.thumbnail ? hash(await readFile(wish.thumbnail)) : null
-  if (wish.thumbnail !== undefined)
-    add(PANEL.thumbnail, original.panel.thumbnail ? '지금 사진' : '없음', wish.thumbnail || '없음')
+  if (wish.thumbnail || (wish.thumbnail === false && before.thumbnail))
+    add(PANEL.thumbnail, before.thumbnail ? '지금 사진' : '없음', wish.thumbnail || '없음')
   check(changes.length, '이미 그렇게 되어 있습니다. 바꿀 것이 없습니다')
-  // The code stands for this post in this state and this exact change.
+  const moves = wish.category !== undefined && wish.category !== original.category
+  const notes =
+    moves && before.topicLocked && topic === undefined
+      ? ['분류를 바꾸면 티스토리가 홈주제도 바꿀 수 있습니다. 비공개 글이라 되돌리지 못합니다']
+      : []
+  // The code stands for this post on this blog in this state, and for this exact change.
   const { title, category, tags } = original
   const code = hash(
-    JSON.stringify([stable(original.html), title, category, tags, original.panel]) +
-      JSON.stringify([stable(next.html), wish, picture]),
-  ).slice(0, 8)
-  return { original, html: next.html, changes, code, wish, replaced: next.changes }
+    JSON.stringify([site, String(id), stable(original.html), title, category, tags, before]) +
+      JSON.stringify([stable(next.html), replace ?? null, wish, picture]),
+  ).slice(0, 12)
+  return { id, original, html: next.html, changes, notes, code, wish }
 }
-/** Apply a planned edit in the tab that planEdit() left open. Returns what should be there now. */
-export async function applyEdit(p, site, { original, html, wish, replaced }, replace) {
-  const { title } = original
-  check((await cm(p)) === original.html, '편집기 내용이 읽은 글과 다릅니다')
-  if (replace) await replaceWords(p, site, title, html, replaced, replace)
+/**
+ * Apply a planned edit. p is the tab that planEdit() left open in HTML mode. fresh is an untouched
+ * one: when no words change, the body never leaves the form in which Tistory stores it.
+ */
+export async function applyEdit(p, fresh, site, plan, replace) {
+  const { id, original, html, wish } = plan
+  await allowed(site, 'edit')
+  let tab = p
+  if (replace) {
+    check((await cm(p)) === original.html, '편집기 내용이 읽은 글과 다릅니다')
+    await replaceWords(p, site, original.title, html, replace)
+  } else {
+    tab = await fresh()
+    await openEditor(tab, site, id)
+  }
+  try {
+    return await finishEdit(tab, site, plan, replace ? html : null)
+  } catch (e) {
+    if (e.code !== 'PUBLISH_UNCERTAIN') await closePanel(tab)
+    throw e
+  }
+}
+async function finishEdit(p, site, { id, original, wish }, html) {
+  const start = await metadata(p)
+  check(
+    start.title === original.title &&
+      start.category === original.category &&
+      sameTags(start.tags, original.tags),
+    '글이 그사이 바뀌었습니다. 반영하지 않았습니다',
+  )
   if (wish.title !== undefined) await p.fill('textarea.textarea_tit', wish.title)
   let { category } = original
   if (wish.category !== undefined && wish.category !== category)
@@ -261,7 +325,7 @@ export async function applyEdit(p, site, { original, html, wish, replaced }, rep
     p,
     tags.filter((x) => !original.tags.includes(x)),
   )
-  const wanted = { title: wish.title ?? title, category, tags, html }
+  const wanted = { title: wish.title ?? original.title, category, tags, html: html ?? original.html }
   const m = await metadata(p)
   check(
     m.title === wanted.title && m.category === category && sameTags(m.tags, tags),
@@ -269,29 +333,31 @@ export async function applyEdit(p, site, { original, html, wish, replaced }, rep
   )
   await openPanel(p)
   const notes = []
-  if (original.panel) {
-    const { topic } = original.panel
-    const moved = await readPanel(p)
-    const keep = wish.topic === undefined && moved.topic !== topic
-    if (keep && moved.topicLocked)
-      notes.push(
-        '분류를 바꾸면서 티스토리가 홈주제도 바꿨습니다: ' + topic + ' → ' + moved.topic,
-      )
-    wanted.panel = await fillPanel(p, keep && !moved.topicLocked ? { ...wish, topic } : wish)
+  const { topic, chosen, button, date } = original.panel
+  const moved = await readPanel(p)
+  const keep = wish.topic === undefined && moved.topic !== topic
+  if (keep && moved.topicLocked)
+    notes.push('분류를 바꾸면서 티스토리가 홈주제도 바꿨습니다: ' + topic + ' → ' + moved.topic)
+  wanted.panel = {
+    ...(await fillPanel(p, keep && !moved.topicLocked ? { ...wish, topic } : wish)),
+    chosen,
+    button,
+    date,
   }
   const now = await panel(p)
-  const visibility = Object.keys(RADIO).find((k) => RADIO[k] === now.chosen)
   check(
-    visibility &&
-      now.button === BUTTON[visibility] &&
-      (/^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(now.date) || (visibility === 'private' && !now.date)),
+    now.chosen === chosen && now.button === button && (now.date ?? null) === date,
     '공개 범위나 원래 발행일이 유지되지 않습니다. 반영하지 않았습니다',
   )
-  check((await cm(p)) === html, '반영 직전 본문 변경')
-  await press(p, visibility)
+  check(
+    new URL(await p.url()).pathname === '/manage/newpost/' + id,
+    '다른 글의 화면입니다. 반영하지 않았습니다',
+  )
+  check(html === null || (await cm(p)) === html, '반영 직전 본문 변경')
+  await press(p, now)
   return { wanted, notes }
 }
-async function replaceWords(p, site, title, html, changes, replace) {
+async function replaceWords(p, site, title, html, replace) {
   const views = async () => [
     await showPreview(p, site, title),
     await showPreview(p, site, title, { mobile: true }),
@@ -302,17 +368,15 @@ async function replaceWords(p, site, title, html, changes, replace) {
   await p.keyboard.paste(html)
   check((await cm(p)) === html, '붙여넣기 결과 불일치')
   const after = await views()
-  // An old post may already differ from its preview. Expect the same page with only these words
-  // changed.
+  // Expect the page as it was with only these words changed. Where the words also appear across
+  // tags, which rewrite() leaves alone, compare the page with its own HTML instead.
   const text = (s) =>
     JSON.stringify(s.normalize('NFC').replace(/[\s\u200b\ufeff]/g, '')).slice(1, -1)
   const expected = (flow) =>
     replace.reduce((s, x) => s.replaceAll(text(x.from), () => text(x.to)), flow)
-  const count = (s, x) => s.split(text(x.from)).length - 1
-  const exact = replace.every((x, i) => before.every((v) => count(v.flow, x) === changes[i].places))
   for (const [i, view] of after.entries())
     check(
-      view.flowMatches || (exact && expected(before[i].flow) === view.flow),
+      expected(before[i].flow) === view.flow || (before[i].flowMatches && view.flowMatches),
       '미리보기에서 바꾸려던 부분 말고도 달라진 곳이 있습니다. 반영하지 않았습니다',
     )
 }

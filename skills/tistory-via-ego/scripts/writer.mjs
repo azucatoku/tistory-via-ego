@@ -31,7 +31,7 @@ import {
 import { imageKeys, confirmImages, decorative, validateAlt, setImageAlt } from './images.mjs'
 import { outline } from './layout.mjs'
 import { showPreview } from './preview.mjs'
-import { choose, fillPanel, openPanel, press } from './publish.mjs'
+import { allowed, choose, closePanel, fillPanel, openPanel, press } from './publish.mjs'
 import { basename, isAbsolute } from 'node:path'
 import { stat } from 'node:fs/promises'
 const timeout = { timeout: 8000 }
@@ -786,17 +786,22 @@ export function writer(p, site, session = null) {
     }
     return expected
   }
-  // The caller has checked that the user switched publishing on for this blog.
   async function publish(ticket, reviewed, visibility, options = {}) {
+    await allowed(site, 'publish')
     const expected = await ready(ticket, reviewed)
     await editing(ticket.title)
-    await openPanel(p)
-    const panel = await fillPanel(p, options)
-    await choose(p, visibility)
-    await claim(ticket, expected)
-    await press(p, visibility).catch((e) => {
+    let panel = null
+    try {
+      await openPanel(p)
+      panel = await fillPanel(p, options)
+      const agreed = await choose(p, visibility)
+      await claim(ticket, expected)
+      await options.onPress?.()
+      await press(p, agreed)
+    } catch (e) {
+      if (e.code !== 'PUBLISH_UNCERTAIN') await closePanel(p)
       throw Object.assign(e, { panel })
-    })
+    }
     return { ...expected, panel }
   }
   async function verify(expected) {

@@ -54,7 +54,7 @@ function read(input, folder) {
   return draft
 }
 // Never replace a file the user may have edited since.
-async function keepBoth(file, text) {
+async function keepBoth(file, text, same = (a, b) => a === b) {
   for (let n = 1; ; n++) {
     const path = n === 1 ? file : file.replace(/\.json$/, '-' + n + '.json')
     const old = await readFile(path, 'utf8').catch((e) => {
@@ -62,7 +62,7 @@ async function keepBoth(file, text) {
       return null
     })
     if (old === null) await writeFile(path, text, { flag: 'wx' })
-    if (old === null || old === text) return path
+    if (old === null || same(old, text)) return path
   }
 }
 
@@ -180,7 +180,7 @@ async function write(input, path) {
       input.thumbnail = resolve(dirname(path), local(input.thumbnail))
     await checkOptions(input)
   }
-  return alone(site, () => enterAndSave(site, input, draft, hash(path + '\n' + title)))
+  return alone(site, () => enterAndSave(site, input, draft, hash(path)))
 }
 async function enterAndSave(site, input, draft, name) {
   const { title } = draft
@@ -193,7 +193,8 @@ async function enterAndSave(site, input, draft, name) {
   const W = writer(page, site)
   const from = Date.now()
   // A plain yes covers one run. Saved in the file, it must not answer for a later autosave.
-  const consent = input.replaceAutosave === true ? last?.consumed !== name : input.replaceAutosave
+  const used = [last?.consumed ?? []].flat()
+  const consent = input.replaceAutosave === true ? !used.includes(name) : input.replaceAutosave
   const mine = () => ({ from, to: Date.now(), ...W.written() })
   const note = (result, text) => (result.warnings = [...(result.warnings ?? []), text])
   const publishing = input.until === 'publish'
@@ -201,8 +202,15 @@ async function enterAndSave(site, input, draft, name) {
     agreed = last?.agreed ?? null
   try {
     // Running a publish job again after an unclear result must not post the same thing twice.
-    if (publishing && (await sameTitle(task, site, title)).length)
-      throw failure('같은 제목의 글이 이미 있습니다. 발행하지 않았습니다', 'ALREADY_POSTED')
+    if (publishing) {
+      if ((await sameTitle(task, site, title)).length)
+        throw failure('같은 제목의 글이 이미 있습니다. 발행하지 않았습니다', 'ALREADY_POSTED')
+      if ((await tries(site)).some((x) => x.title === hash(title)))
+        throw failure(
+          '조금 전에 이 제목으로 발행 버튼을 눌렀는데 글이 아직 목록에 없습니다. 중복을 막으려고 발행하지 않았습니다. 30분 뒤에도 없으면 다시 실행하세요',
+          'ALREADY_TRIED',
+        )
+    }
     const { autosave } = await enter(task, W, site, consent, last)
     agreed = autosave ?? agreed
     const ticket = await W.stage(draft, { repeat: publishing })
@@ -226,7 +234,7 @@ async function enterAndSave(site, input, draft, name) {
       JSON.stringify({
         ...mine(),
         agreed,
-        consumed: input.replaceAutosave === true ? name : null,
+        consumed: [...used, ...(input.replaceAutosave === true ? [name] : [])].slice(-100),
       }),
     ).catch(() => {})
   if (result.ok || !W.touched())
@@ -245,13 +253,26 @@ async function sameTitle(task, site, title, { fresh = false } = {}) {
       const lists = [await reader.list(p, site, 'posts')]
       if (!fresh) lists.push(await reader.list(p, site, 'posts', { query: title }))
       check(!lists[1]?.next, '같은 제목의 글이 있는지 목록에서 다 확인하지 못했습니다')
-      for (const x of lists.flatMap((l) => l.rows)) if (x.title === title) found.set(x.id, x)
+      const rows = lists.flatMap((l) => l.rows)
+      check(
+        rows.every((x) => x.title && x.visibility),
+        '글 목록의 제목이나 공개 범위를 읽지 못했습니다',
+      )
+      for (const x of rows) if (x.title === title) found.set(x.id, x)
       if (!fresh || found.size || attempt === 3) return [...found.values()]
       await new Promise((r) => setTimeout(r, 3000))
     }
   } finally {
     await p.close().catch(() => {})
   }
+}
+// A press whose result is unknown may still arrive. Remember it across runs, as a digest.
+async function tries(site, change) {
+  const file = state(site, '.tries.json')
+  const old = await readFile(file, 'utf8').then(JSON.parse, () => [])
+  const recent = old.filter((x) => Date.now() - x.at < 30 * 60000)
+  if (!change) return recent
+  await writeFile(file, JSON.stringify(change(recent)))
 }
 const SHOWN = { private: '비공개', public: '공개' }
 async function publishOnce(task, site, W, ticket, checked, options) {
@@ -261,7 +282,8 @@ async function publishOnce(task, site, W, ticket, checked, options) {
     panel = null
   const { html } = await W.content()
   try {
-    ;({ panel } = await W.publish(ticket, checked, visibility, options))
+    const onPress = () => tries(site, (all) => [...all, { title: hash(title), at: Date.now() }])
+    ;({ panel } = await W.publish(ticket, checked, visibility, { ...options, onPress }))
   } catch (e) {
     // Any other error came before the button was pressed.
     if (e.code !== 'PUBLISH_UNCERTAIN') throw e
@@ -274,6 +296,8 @@ async function publishOnce(task, site, W, ticket, checked, options) {
     check(found.length === 1, '글 목록에 같은 제목의 글이 ' + found.length + '건 있습니다')
     const [{ id, visibility: shown }] = found
     Object.assign(result, { id, url: site + '/' + id })
+    // From here on the title itself is found in the list.
+    await tries(site, (all) => all.filter((x) => x.title !== hash(title))).catch(() => {})
     check(shown === SHOWN[visibility], '공개 범위가 다르게 표시됩니다: ' + shown)
     const { category, tags } = checked.expected
     const p = await task.newPage()
@@ -344,7 +368,7 @@ const told = (e) => ({
   code: e.code ?? 'STOPPED',
   message: e.message,
   ...Object.fromEntries(
-    ['savedAt', 'uploaded', 'total'].filter((k) => e[k] !== undefined).map((k) => [k, e[k]]),
+    ['savedAt', 'uploaded', 'total', 'backup'].filter((k) => e[k] !== undefined).map((k) => [k, e[k]]),
   ),
 })
 async function report(work) {
@@ -354,11 +378,18 @@ async function report(work) {
 }
 async function reading(name, work) {
   const task = await globalThis.taskSpace('Tistory: ' + name)
-  try {
-    return await work(await task.newPage(), task)
-  } finally {
-    await task.finish({ keep: [] }).catch(() => {})
-  }
+  const [result, error] = await Promise.resolve(task.newPage())
+    .then((p) => work(p, task))
+    .then(
+      (x) => [x, null],
+      (e) => [null, e],
+    )
+  const left = await task.finish({ keep: [] }).then(
+    () => null,
+    () => '작업 탭을 닫지 못했습니다. 남은 편집 화면은 저장하지 말고 닫으세요',
+  )
+  if (error) throw left ? Object.assign(error, { message: error.message + ' / ' + left }) : error
+  return left ? { ...result, warnings: [...(result.warnings ?? []), left] } : result
 }
 
 // Each entry lists its fields, so a misspelled one is named instead of ignored.
@@ -403,11 +434,16 @@ const TASKS = {
       return alone(site, () =>
         reading('글 수정 ' + id, async (p, task) => {
           const plan = await planEdit(p, site, id, { replace, ...wish })
-          const { title, category, tags, html } = plan.original
+          const { title, category, tags, html, visibility, panel } = plan.original
           const shared = { title, url: site + '/' + id, changes: plan.changes }
+          if (plan.notes.length) shared.warnings = plan.notes
+          const { date, topic, comments, thumbnail } = panel
+          const copy = { site, id: String(id), title, category, tags, visibility, date, topic }
+          // Attachments are signed anew on every visit, which does not make it another version.
           shared.backup = await keepBoth(
             join(folder, 'post-' + id + '-backup.json'),
-            JSON.stringify({ site, id: String(id), title, category, tags, html: stable(html) }, null, 1),
+            JSON.stringify({ ...copy, comments, thumbnail, html }, null, 1),
+            (a, b) => stable(a) === stable(b),
           )
           if (confirm === undefined)
             return {
@@ -420,16 +456,27 @@ const TASKS = {
               '확인을 받은 뒤 글이나 바꿀 내용이 달라졌습니다. confirm 없이 다시 실행해 새로 확인받으세요',
               'CONFIRM_AGAIN',
             )
-          const { wanted, notes } = await applyEdit(p, site, plan, replace)
-          if (notes.length) shared.warnings = notes
-          const check = await task.newPage()
-          if (await confirmPost(check, site, id, wanted).catch(() => false))
-            return { done: '글을 수정하고 바뀐 내용을 확인했습니다', ...shared }
+          let reason
+          try {
+            const { wanted, notes } = await applyEdit(p, () => task.newPage(), site, plan, replace)
+            shared.warnings = notes.length ? notes : undefined
+            // Whatever fails from here on, the button has been pressed.
+            const same = await Promise.resolve(task.newPage())
+              .then((tab) => confirmPost(tab, site, id, wanted, { exact: true }))
+              .catch((e) => ((reason = e.message), false))
+            if (same) return { done: '글을 수정하고 바뀐 내용을 확인했습니다', ...shared }
+            reason ??= '다시 연 글이 요청한 내용과 다릅니다'
+          } catch (e) {
+            if (e.code !== 'PUBLISH_UNCERTAIN') throw e
+            reason = e.message
+          }
           throw failure(
             '수정 버튼을 한 번 눌렀지만 결과를 확인하지 못했습니다. 다시 실행하지 말고 글을 직접 확인하세요. 원본은 ' +
               shared.backup +
-              '에 있습니다',
+              '에 있습니다. 원인: ' +
+              reason,
             'EDITED_UNVERIFIED',
+            { backup: shared.backup },
           )
         }),
       )

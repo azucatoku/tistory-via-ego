@@ -45,8 +45,18 @@ export async function showPreview(p, site, title, { mobile = false } = {}) {
   await click(p, '#preview-btn', '스킨 미리보기')
   await drawn(false)
   if (mobile) {
+    const desktop = (set) =>
+      p.evaluate((set) => {
+        const d = document.querySelector('iframe[srcdoc]')?.contentDocument?.documentElement
+        if (set && d) d.dataset.tcDesktop = '1'
+        return d?.dataset.tcDesktop === '1'
+      }, set)
+    await desktop(true)
     await click(p, 'loc=role:button[name="Mobile"]', '모바일 화면 선택')
     await click(p, 'text="아이폰 X"', '모바일 크기 확인')
+    // Wait for the desktop page to go. It has always gone, but a page that stays is readable too.
+    for (const end = Date.now() + 2500; (await desktop(false)) && Date.now() < end; )
+      await new Promise((r) => setTimeout(r, 50))
     await drawn(true)
   }
   const inspectPreview = () =>

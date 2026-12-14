@@ -104,6 +104,18 @@ export async function list(p, site, kind = 'posts', { page = 1, query = '', cate
     ...result,
   }
 }
+/** Open the edit screen of a published post and wait until it is filled in. */
+export async function openEditor(p, site, id) {
+  await visit(p, site, '/manage/post/' + natural(id))
+  const url = await route(p, site, '/manage/newpost/' + natural(id))
+  requireThat(url.searchParams.get('type') === 'post', '글 수정 화면이 아닙니다')
+  await p.waitForFunction(
+    () =>
+      document.querySelector('.textarea_tit')?.value &&
+      document.querySelector('#editor-mode-layer-btn-open')?.offsetWidth &&
+      document.querySelector('#editor-tistory_ifr')?.contentDocument?.body?.innerHTML.length > 0,
+  )
+}
 export const search = (p, site, query, opts) => list(p, site, 'posts', { ...opts, query })
 export async function post(p, site, id, source = 'public') {
   id = natural(id)
@@ -120,15 +132,7 @@ export async function post(p, site, id, source = 'public') {
     captured: new Date().toISOString(),
   }
   if (source === 'editor') {
-    await visit(p, site, '/manage/post/' + id)
-    const url = await route(p, site, '/manage/newpost/' + id)
-    requireThat(url.searchParams.get('type') === 'post', '글 수정 화면이 아닙니다')
-    await p.waitForFunction(
-      () =>
-        document.querySelector('.textarea_tit')?.value &&
-        document.querySelector('#editor-mode-layer-btn-open')?.offsetWidth &&
-        document.querySelector('#editor-tistory_ifr')?.contentDocument?.body?.innerHTML.length > 0,
-    )
+    await openEditor(p, site, id)
     const meta = await metadata(p)
     await changeMode(p, 'HTML')
     const html = await cm(p)

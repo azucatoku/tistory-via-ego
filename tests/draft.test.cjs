@@ -11,6 +11,7 @@ const {
   insert,
   weave,
   rewrite,
+  fragile,
   fingerprint,
   compare,
   checkPreviews,
@@ -197,7 +198,13 @@ function page(t, store = []) {
         doc.title = title.value
         doc.body.innerHTML = '<div class="contents_style">' + (p.rendered ?? p.html) + '</div>'
         Object.defineProperty(doc, 'readyState', { value: 'complete' })
-      } else if (s === 'text="아이폰 X"') d.querySelector('[srcdoc]').dataset.width = 375
+      } else if (s === 'text="아이폰 X"') {
+        // The real editor draws the page again here, so marks left on the old one are gone.
+        const frame = d.querySelector('[srcdoc]')
+        frame.dataset.width = 375
+        const { dataset } = frame.contentDocument.documentElement
+        for (const k of Object.keys(dataset)) delete dataset[k]
+      }
       else if (s === 'loc=role:button[name="닫기"]') d.querySelector('[srcdoc]').remove()
       else if (s === 'a.action:text-is("임시저장")') {
         p.saves++
@@ -807,17 +814,21 @@ test('only a plain player inside a video figure is accepted', async (t) => {
 })
 
 // A blog with one autosave and one draft list, reached through as many tabs as a job opens.
+const SYSTEM = { dir: tmpdir(), env: ['TEMP', 'TMP', 'TMPDIR'].map((k) => [k, process.env[k]]) }
 async function blog(t) {
-  const { hash } = require(root + 'common.mjs')
-  const dir = await mkdtemp(join(tmpdir(), 'tc-job-'))
-  const memory = join(tmpdir(), 'tistory-via-ego-' + hash(site).slice(0, 16) + '.json')
-  await rm(memory, { force: true })
+  const dir = await mkdtemp(join(SYSTEM.dir, 'tc-job-'))
+  // What a job remembers between runs lives in the temporary folder. Give each blog its own.
+  const memory = await mkdtemp(join(SYSTEM.dir, 'tc-mem-'))
+  for (const [k] of SYSTEM.env) process.env[k] = memory
   const { log } = console
   console.log = () => {}
   t.after(async () => {
     console.log = log
     delete globalThis.taskSpace
-    await rm(memory, { force: true })
+    for (const [k, v] of SYSTEM.env)
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    await rm(memory, { recursive: true, force: true })
     await rm(dir, { recursive: true, force: true })
   })
   const b = { store: [], pages: [], autosave: null, finished: 0, file: join(dir, 'job.json'), dir }
@@ -902,6 +913,7 @@ async function liveBlog(t, settings) {
   const task = await globalThis.taskSpace()
   const { newPage } = task
   task.newPage = async () => {
+    if (b.refuse && b.presses) throw Error('no more tabs')
     const p = await newPage(),
       { goto, click, fill, d } = p
     const { paste } = p.keyboard
@@ -978,6 +990,7 @@ async function liveBlog(t, settings) {
       for (const x of d.querySelectorAll('#panel input')) x.checked = x.id === id
       d.querySelector('#publish-btn').textContent = id === 'open0' ? '비공개 저장' : '공개 발행'
       const date = editing ? editing.date : '현재'
+      p.pick = pick
       d.querySelector('.dates').innerHTML =
         id === 'open0' ? '' : '<button class="btn_date on">' + (b.date ?? date) + '</button>'
     }
@@ -989,7 +1002,8 @@ async function liveBlog(t, settings) {
         box.setAttribute('role', 'dialog')
         box.innerHTML =
           '<input type="radio" id="open20"><input type="radio" id="open15"><input type="radio" id="open0"><span class="dates"></span><div class="options"></div><button id="unpublish-btn"></button><button id="publish-btn"></button>'
-        pick(editing?.visibility === '비공개' ? 'open0' : 'open20')
+        const shown = (editing && b.show) ?? editing?.visibility
+        pick(shown === '비공개' ? 'open0' : 'open20')
         panel = { comments: true, topic: '선택 안 함', thumbnail: 'first/photo', ...editing?.panel }
         if (moved && editing) panel.topic = moved
         draw()
@@ -1051,7 +1065,8 @@ async function liveBlog(t, settings) {
         tags: tagsNow(),
         panel: { ...panel, ...b.settle },
       }
-      if (editing) Object.assign(editing, now)
+      if (b.dropped) throw Error('no answer')
+      if (editing) Object.assign(editing, b.keep ? { ...now, html: b.keep(p.html) } : now)
       else
         b.posts.unshift({
           ...now,
@@ -1260,6 +1275,25 @@ test('a preview that is drawn twice is read after it settles', async (t) => {
   assert.equal((await w.review(ticket)).desktop.flowMatches, true)
   assert.equal(redrawn, 3)
 })
+test('a mobile page that arrives late is the one that is read', async (t) => {
+  const p = page(t),
+    w = writer(p, site)
+  const ticket = await w.stage(draft)
+  const { click } = p
+  p.click = async (s) => {
+    const frame = p.d.querySelector('[srcdoc]')?.contentDocument
+    const marks = { ...frame?.documentElement.dataset }
+    const r = await click(s)
+    if (s !== 'text="아이폰 X"') return r
+    Object.assign(frame.documentElement.dataset, marks)
+    setTimeout(() => {
+      for (const k of Object.keys(marks)) delete frame.documentElement.dataset[k]
+      frame.body.innerHTML = '<div class="contents_style"><p>잘린 글</p></div>'
+    }, 1000)
+    return r
+  }
+  await assert.rejects(w.review(ticket), /모바일 미리보기 본문 불일치/)
+})
 test('two publishes of one ticket press the button once', async (t) => {
   const b = await liveBlog(t, { publish: true })
   const p = await (await globalThis.taskSpace()).newPage(),
@@ -1285,7 +1319,7 @@ test('a panel that shows something else is not confirmed', async (t) => {
 test('an edit is shown first and applied only with its own code', async (t) => {
   const b = await liveBlog(t, { edit: true })
   const { job } = require(root + 'job.mjs')
-  const html = '<h3>제목</h3>\n<p>물은 5일에 한 번.</p>\n<script>ad()</script>'
+  const html = '<h3>제목</h3>\n<p>물은 5일에 한 번.</p>'
   const live = {
     id: '42',
     title: '물 주기',
@@ -1313,10 +1347,16 @@ test('an edit is shown first and applied only with its own code', async (t) => {
   live.html = html.replace('제목', '새 제목')
   assert.equal((await edit({ confirm: plan.confirm })).code, 'CONFIRM_AGAIN')
   live.html = html
-  // A date that would move, or any other change in the preview, stops before the button.
-  b.date = '현재'
-  assert.match((await edit({ confirm: plan.confirm })).message, /발행일이 유지되지/)
-  b.date = undefined
+  // The same text in another post is another edit.
+  b.posts.push({ ...live, id: '43' })
+  assert.notEqual((await edit({ id: 43 })).confirm, plan.confirm)
+  assert.equal((await edit({ id: 43, confirm: plan.confirm })).code, 'CONFIRM_AGAIN')
+  // A date or visibility other than the one that was shown is another state of the post.
+  for (const other of [{ date: '현재' }, { date: '2021-03-21 10:00' }, { show: '비공개' }]) {
+    Object.assign(b, other)
+    assert.equal((await edit({ confirm: plan.confirm })).code, 'CONFIRM_AGAIN')
+    Object.assign(b, { date: undefined, show: undefined })
+  }
   b.spoil = (v) => v.replace('<h3>제목</h3>\n', '')
   assert.match((await edit({ confirm: plan.confirm })).message, /붙여넣기/)
   b.spoil = undefined
@@ -1328,7 +1368,54 @@ test('an edit is shown first and applied only with its own code', async (t) => {
   assert.equal(done.ok, true, JSON.stringify(done))
   assert.equal(live.html, html.replace('5일', '7일'))
   assert.deepEqual([live.visibility, b.presses], ['공개', 1])
-  assert.notEqual((await edit()).backup, plan.backup)
+  const again = { replace: [{ from: '7일에 한 번', to: '7일에한번' }] }
+  const second = await edit(again)
+  assert.notEqual(second.backup, plan.backup)
+  const saved = JSON.parse(await readFile(second.backup, 'utf8'))
+  assert.deepEqual([saved.visibility, saved.date, saved.comments], ['public', live.date, true])
+  // The blog kept the old words. Only the spaces differ, and that still counts.
+  b.keep = () => live.html
+  const kept = await edit({ ...again, confirm: second.confirm })
+  assert.deepEqual([kept.code, kept.backup], ['EDITED_UNVERIFIED', second.backup])
+  b.keep = undefined
+  // No tab can be opened to look. The button was pressed all the same.
+  b.presses = 0
+  const third = await edit(again)
+  b.refuse = true
+  const blind = await edit({ ...again, confirm: third.confirm })
+  assert.equal(blind.code, 'EDITED_UNVERIFIED')
+  assert.match(blind.message, /다시 실행하지 말고.*no more tabs/)
+})
+test('a panel that changes before the press is not confirmed, nor left open', async (t) => {
+  const b = await liveBlog(t, { publish: true })
+  const open = async () => {
+    const p = await (await globalThis.taskSpace()).newPage(),
+      w = writer(p, site)
+    await w.open({ settle: 0, replaceAutosave: true })
+    const ticket = await w.stage(draft)
+    return [p, w, ticket, await w.review(ticket)]
+  }
+  let [p, w, ticket, review] = await open()
+  const flip = { onPress: async () => p.pick('open20') }
+  await assert.rejects(w.publish(ticket, review, 'private', flip), /누르기 직전에/)
+  assert.deepEqual([b.presses, p.d.querySelector('#panel')], [0, null])
+  ;[p, w, ticket, review] = await open()
+  await assert.rejects(w.publish(ticket, review, 'private', { topic: '없는 주제' }), /고를 수 없는/)
+  assert.equal(p.d.querySelector('#panel'), null)
+  // The switch guards the button itself, not only the job that usually leads to it.
+  await rm(join(b.dir, '.tistory-via-ego.json'))
+  await assert.rejects(w.publish(ticket, review, 'private'), { code: 'SWITCHED_OFF' })
+  assert.equal(b.presses, 0)
+})
+test('an unanswered publish blocks the same title for a while', async (t) => {
+  const b = await liveBlog(t, { publish: true })
+  b.dropped = true
+  assert.equal((await b.run({ until: 'publish' })).code, 'PUBLISHED_UNVERIFIED')
+  b.dropped = false
+  b.autosave = null
+  assert.equal((await b.run({ until: 'publish' })).code, 'ALREADY_TRIED')
+  assert.deepEqual([b.presses, b.posts.length], [1, 0])
+  assert.equal((await b.run({ until: 'publish', title: '다른 글' })).ok, true)
 })
 test('the details of a published post change only as shown', async (t) => {
   const b = await liveBlog(t, { edit: true })
@@ -1337,7 +1424,8 @@ test('the details of a published post change only as shown', async (t) => {
   const live = {
     id: '42',
     title: '물 주기',
-    html: '<p>물은 5일에 한 번.</p>',
+    // Details change without touching the body, so what it contains does not matter.
+    html: '<p>물은 5일에 한 번.</p><script>ad()</script>',
     category: '식물',
     tags: ['화분', '물'],
     visibility: '공개',
@@ -1352,6 +1440,10 @@ test('the details of a published post change only as shown', async (t) => {
   }
   assert.match((await edit({})).message, /바꿀 내용/)
   assert.match((await edit({ title: '물 주기', topic: '취미' })).message, /이미 그렇게/)
+  assert.match((await edit({ tags: ['물', '화분'] })).message, /이미 그렇게/)
+  const words = await edit({ replace: [{ from: '5일', to: '7일' }] })
+  assert.match(words.message, /손상될 수 있는 요소.*<script>/)
+  b.spoil = () => assert.fail('the body was typed')
   const wish = {
     title: '물 주는 날',
     category: '물 주기',
@@ -1405,14 +1497,21 @@ test('the details of a published post change only as shown', async (t) => {
   assert.equal((await edit({ topic: '취미', comments: true })).ok, true)
   // Here the topic cannot be put back, so the user hears about it.
   const move = await edit({ category: '물 주기' })
+  assert.match(move.warnings.join(), /홈주제도 바꿀 수 있습니다/)
   const told = await edit({ category: '물 주기', confirm: move.confirm })
   assert.match(told.warnings.join(), /홈주제도 바꿨습니다: 취미 → 사진/)
+  Object.assign(live, { category: '카테고리', title: '카테고리' })
+  const { changes } = await edit({ category: '식물', title: '물' })
+  assert.deepEqual(
+    changes.map((x) => x.before),
+    ['카테고리', '분류 없음'],
+  )
 })
 test('words change in text only and must point at one place', () => {
   const html =
     '<li><a href="#a" title="봄">봄</a></li><h3 id="a">봄</h3><p>가&nbsp;나 &lt;다&gt; · <b>라</b></p>[##_Image|봄|{"alt":"봄"}_##]<script>var 봄</script><!-- 봄 -->'
   const all = rewrite(html, [{ from: '봄', to: '여름 & <가을>', all: true }])
-  assert.equal(all.changes[0].places, 2)
+  assert.equal(all.changes.length, 2)
   assert.equal(all.html, html.replaceAll('>봄<', '>여름 &amp; &lt;가을&gt;<'))
   // A space also finds the non-breaking one the editor stores. Other text keeps its spelling.
   const one = rewrite(html, [{ from: '가 나 <다>', to: '마' }])
@@ -1428,4 +1527,22 @@ test('words change in text only and must point at one place', () => {
   ])
     assert.throws(() => rewrite(html, [change]), undefined, JSON.stringify(change))
   assert.throws(() => rewrite(html, []))
+  // Everything around the words keeps its bytes, however oddly it is written.
+  const odd = '<p title="a > old">keep &NotEqualTilde; &middot; &amp;amp; old&nbsp;end</p>'
+  const [change] = rewrite(odd, [{ from: 'old end', to: 'new' }]).changes
+  assert.equal(
+    rewrite(odd, [{ from: 'old end', to: 'new' }]).html,
+    odd.replace('old&nbsp;end', 'new'),
+  )
+  assert.match(change.after, /&amp; new$/)
+  const twice = rewrite('<p>가 나 가</p><b>가</b>', [{ from: '가', to: '다라', all: true }])
+  assert.equal(twice.html, '<p>다라 나 다라</p><b>다라</b>')
+  assert.deepEqual(
+    twice.changes.map((x) => x.before),
+    ['가 나 가', '가 나 가', '가'],
+  )
+  assert.deepEqual(fragile('<p>a</p><STYLE>x</STYLE>[##_ImageSlide|a|_##][##_Image|a|_##]'), [
+    '<style>',
+    'ImageSlide',
+  ])
 })

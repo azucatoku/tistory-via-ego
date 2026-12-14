@@ -391,7 +391,8 @@ export function checkPreviews(title, desktop, mobile, { images = 0, files = 0, m
 }
 
 /**
- * Replace words in the HTML of a published post and leave every tag and attachment as it is.
+ * Replace words in the HTML of a published post. Only the characters that make up those words
+ * change. Every tag, attachment and oddly spelled entity around them keeps its bytes.
  * Each "from" must point at one place, unless all is true.
  */
 export function rewrite(html, changes) {
@@ -400,7 +401,7 @@ export function rewrite(html, changes) {
     'replace에 바꿀 내용을 1~20개 적으세요',
   )
   const markup =
-    /\[##_[\s\S]*?_##\]|<!--[\s\S]*?-->|<(script|style)\b[\s\S]*?<\/\1\s*>|<[^>]*>/gi
+    /\[##_[\s\S]*?_##\]|<!--[\s\S]*?-->|<(script|style|textarea)\b[\s\S]*?<\/\1\s*>|<(?:"[^"]*"|'[^']*'|[^'">])*>/gi
   const parts = []
   let at = 0
   for (const m of html.matchAll(markup)) {
@@ -408,7 +409,19 @@ export function rewrite(html, changes) {
     at = m.index + m[0].length
   }
   parts.push({ text: html.slice(at) })
-  const done = changes.map((change, i) => {
+  // Pair what a reader sees with where it is written: shown[i] comes from raw[at[i], at[i + 1]).
+  const read = (raw) => {
+    const at = []
+    let shown = ''
+    for (const m of raw.matchAll(/&(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);?|[\s\S]/gi)) {
+      const seen = decode(m[0])
+      for (let i = 0; i < seen.length; i++) at.push(m.index)
+      shown += seen
+    }
+    at.push(raw.length)
+    return { shown, at }
+  }
+  const done = changes.flatMap((change, i) => {
     const { from, to, all = false } = change ?? {}
     const label = i + 1 + '번째 변경: '
     const line = (s) => typeof s === 'string' && !/[\r\n\0]/.test(s) && !/\[##_|_##\]/.test(s)
@@ -421,32 +434,47 @@ export function rewrite(html, changes) {
       from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/[ \u00a0]/g, '[ \\u00a0]'),
       'g',
     )
-    const found = parts.filter((x) => x.text).flatMap((part) =>
-      [...decode(part.text).matchAll(words)].map((m) => ({ part, at: m.index, size: m[0].length })),
-    )
+    const found = parts
+      .filter((x) => x.text)
+      .map((part) => {
+        const { shown, at } = read(part.text)
+        return { part, shown, at, hits: [...shown.matchAll(words)] }
+      })
+      .filter((x) => x.hits.length)
+    const places = found.reduce((n, x) => n + x.hits.length, 0)
     check(
-      found.length,
+      places,
       label + '글에서 찾지 못했습니다. 굵은 글씨나 링크를 걸치지 않는 짧은 구절로 쓰세요',
     )
     check(
-      found.length === 1 || all === true,
+      places === 1 || all === true,
       label +
-        found.length +
+        places +
         '곳에 있습니다. 앞뒤 글자를 더 넣거나, 모두 바꾸려면 "all": true를 넣으세요',
     )
-    const around = (s, a, b) => s.slice(Math.max(0, a - 20), b + 20).trim()
-    const first = decode(found[0].part.text)
-    const after = first.slice(0, found[0].at) + to + first.slice(found[0].at + found[0].size)
-    for (const part of new Set(found.map((x) => x.part)))
-      part.text = entities(decode(part.text).replace(words, () => to)).replaceAll(
-        '\u00a0',
-        '&nbsp;',
-      )
-    return {
-      before: around(first, found[0].at, found[0].at + found[0].size),
-      after: around(after, found[0].at, found[0].at + to.length),
-      places: found.length,
+    check(places <= 50, label + places + '곳은 한 번에 바꾸기에 많습니다')
+    const told = []
+    for (const { part, shown, at, hits } of found) {
+      for (const { index, 0: seen } of hits) {
+        const [head, tail] = [shown.slice(Math.max(0, index - 20), index), index + seen.length]
+        const rest = shown.slice(tail, tail + 20)
+        told.push({ before: (head + seen + rest).trim(), after: (head + to + rest).trim() })
+      }
+      for (const { index, 0: seen } of hits.reverse())
+        part.text =
+          part.text.slice(0, at[index]) + entities(to) + part.text.slice(at[index + seen.length])
     }
+    return told
   })
   return { html: parts.map((x) => x.tag ?? x.text).join(''), changes: done }
+}
+// Elements whose contents the editor may rearrange when it switches to HTML. Their loss would
+// not show in a comparison of the text.
+export function fragile(html) {
+  const found = new Set()
+  for (const [, tag] of html.matchAll(/<(script|style|form|object|embed|svg|math|canvas)\b/gi))
+    found.add('<' + tag.toLowerCase() + '>')
+  for (const [, kind] of html.matchAll(/\[##_(\w+)\|/g))
+    if (!/^(?:Image|ImageGrid|File)$/.test(kind)) found.add(kind)
+  return [...found]
 }
