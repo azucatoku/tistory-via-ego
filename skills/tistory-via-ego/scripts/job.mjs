@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as archive from './archive.mjs'
+import { addCategory, parseCategory } from './category.mjs'
 import { failure, hash, origin, requireThat as check } from './common.mjs'
 import { compose, stable, validateDraft } from './draft.mjs'
 import { checkArticle, checkSkin } from './frontend.mjs'
@@ -480,6 +481,15 @@ const TASKS = {
           )
         }),
       )
+    },
+  ],
+  // Add one category the user asked for, on the category page.
+  category: [
+    ['site', 'name', 'position', 'topic'],
+    ({ site, ...request }) => {
+      site = origin(site)
+      parseCategory(request)
+      return alone(site, () => reading('분류 추가', (p) => addCategory(p, site, request)))
     },
   ],
   // Append up to five public posts to a JSONL file. Posts already in it are skipped.
