@@ -37,6 +37,7 @@ const FILES = [
     'scripts/writer.mjs',
     'scripts/preview.mjs',
     'scripts/publish.mjs',
+    'scripts/category.mjs',
     'scripts/reader.mjs',
     'scripts/common.mjs',
     'scripts/draft.mjs',

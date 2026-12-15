@@ -1599,3 +1599,148 @@ test('words change in text only and must point at one place', () => {
     'ImageSlide',
   ])
 })
+
+const { addCategory, timing } = require(root + 'category.mjs')
+// The fake page answers at once, so the pauses a real page needs are left out.
+timing.pace = 0
+// A category page drawn from an invented list. Rows typed in stay on the page until saved.
+function categoryPage(t, { misplace, tamper, lost, blind } = {}) {
+  const cat = (name, topic = '', children = []) => ({ name, topic, children })
+  let saved = [cat('식물', '취미', [cat('물 주기', '취미'), cat('흙', '취미')]), cat('여행', '', [cat('바다')]), cat('메모')]
+  let list, form, modal
+  const dom = new JSDOM('<div id="mArticle"></div>', { url: site + '/manage/category', runScripts: 'outside-only' })
+  const w = dom.window,
+    d = w.document
+  t.after(() => w.close())
+  Object.defineProperty(w.HTMLElement.prototype, 'innerText', { get() { return this.textContent } })
+  const topics = ['주제 없음', '취미', '이벤트']
+  const row = (c, top) =>
+    `<div class="item_order"><div class="basic_item"><div class="wrap_name"><span class="txt_name">${c.name}</span></div><span class="txt_cate">${c.topic}</span><div class="info_btn">${top ? '<a class="btn_post">추가</a>' : ''}<a class="btn_post">이동</a></div></div></div>`
+  const formHtml = () =>
+    `<div class="bundle_item"><div class="item_order item_edit"><input class="tf_blog" value="${form.name ?? ''}"><div class="opt_blog"><button class="btn_opt">${form.topic ?? '주제 없음'}</button><div class="layer_opt"><ul class="list_opt">${topics.map((x) => `<li><label class="lab_btn">${x}<input value="${x}"></label></li>`).join('')}</ul></div></div><button type="submit">확인</button></div></div>`
+  function draw() {
+    let html = '<div class="list_order"><div class="item_order"><div class="basic_item"><div class="wrap_all"></div></div></div>'
+    for (const top of list)
+      html += `<div class="bundle_item">${row(top, true)}<div class="list_sub">${top.children.map((c) => row(c)).join('')}${form?.parent === top.name ? formHtml() : ''}</div></div>`
+    html += (form && form.parent === null ? formHtml() : '') + '</div><div class="wrap_add"><label class="lab_add">카테고리 추가</label></div>'
+    html += `<div class="set_btn"><button class="btn_save"${JSON.stringify(list) === JSON.stringify(saved) ? ' disabled' : ''}>변경사항 저장</button></div>`
+    if (modal) {
+      const upper = list.find((x) => x.name === modal.upper)
+      const choices = (cats) => cats.map((c) => `<label class="lab_set"><input value="${c.name}">${c.name}</label>`).join('')
+      html += `<div class="blog_layer"><div class="opt_category"><button class="btn_opt">${modal.upper ?? ''}</button>${choices(list.filter((x) => x.name !== modal.name))}</div><div class="opt_category"><button class="btn_opt"${upper ? '' : ' disabled'}></button>${choices(upper?.children ?? [])}</div><div class="radio_cate"><label><input type="radio"${modal.upper ? '' : ' disabled'}>선택한 카테고리 위로 옮깁니다</label></div><button type="submit">확인</button></div>`
+    }
+    d.querySelector('#mArticle').innerHTML = html
+  }
+  const p = {
+    saves: 0,
+    saved: () => saved,
+    url: async () => w.location.href,
+    goto: async (url) => {
+      assert.equal(url, site + '/manage/category')
+      if (blind && p.saves) throw Error('no page')
+      ;[list, form, modal] = [structuredClone(saved), null, null]
+      draw()
+    },
+    info: async () => ({}),
+    evaluate: async (fn, arg) => w.eval('(' + fn.toString() + ')')(arg),
+    waitForFunction: async (fn, arg) => {
+      for (let n = 0; n < 12; n++) {
+        if (await p.evaluate(fn, arg)) return true
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      assert.fail('unmet wait: ' + fn)
+    },
+    hover: async () => {},
+    fill: async (s, value) => {
+      form.name = value
+      draw()
+    },
+    click: async (s) => {
+      const el = d.querySelector(s)
+      assert.ok(el, 'missing ' + s)
+      const name = el.closest('.basic_item')?.querySelector('.txt_name')?.textContent
+      if (s === '[data-tc-cat=button]' && el.textContent === '추가') form = { parent: misplace ? '여행' : name }
+      else if (s === '[data-tc-cat=button]' && el.textContent === '이동') modal = { name }
+      else if (s === '.wrap_add .lab_add') form = { parent: null }
+      else if (s === '[data-tc-topic=leaf]') form.topic = el.querySelector('input').value
+      else if (s === '.list_order .item_edit button[type=submit]') {
+        const made = cat(form.name, form.topic === '주제 없음' ? '' : (form.topic ?? ''))
+        ;(form.parent === null ? list : list.find((x) => x.name === form.parent).children).push(made)
+        form = null
+      } else if (s === '[data-tc-move=pick]') {
+        const box = [...d.querySelectorAll('.blog_layer .opt_category')].indexOf(el.closest('.opt_category'))
+        modal[box ? 'lower' : 'upper'] = el.querySelector('input').value
+      } else if (s === '.blog_layer button[type=submit]') {
+        const moving = list.find((x) => x.name === modal.name)
+        list.splice(list.indexOf(moving), 1)
+        const into = modal.lower ? list.find((x) => x.name === modal.upper).children : list
+        into.splice(into.findIndex((x) => x.name === (modal.lower ?? modal.upper)), 0, moving)
+        modal = null
+      } else if (s === '.set_btn .btn_save') {
+        p.saves++
+        saved = structuredClone(list)
+        if (tamper) tamper(saved)
+        if (lost) throw Error('no answer')
+      } else assert.ok(['.item_edit .opt_blog > .btn_opt', '[data-tc-move=open]', '[data-tc-move=above]'].includes(s), 'unexpected click ' + s)
+      draw()
+      return {}
+    },
+  }
+  return p
+}
+test('a category is added where it was asked, and the page is looked at again', async (t) => {
+  for (const [request, parent, at] of [
+    [{ name: '식물/분갈이', position: 'first', topic: '이벤트' }, '식물', 0],
+    [{ name: '식물/분갈이' }, '식물', 2],
+    [{ name: '분갈이', position: 'first' }, null, 0],
+    [{ name: '분갈이' }, null, 3],
+  ]) {
+    const p = categoryPage(t)
+    assert.equal((await addCategory(p, site, request)).created, true, JSON.stringify(request))
+    const where = parent ? p.saved().find((x) => x.name === parent).children : p.saved()
+    assert.equal(where[at].name, '분갈이', JSON.stringify(request))
+    assert.equal(p.saves, 1)
+  }
+  const p = categoryPage(t)
+  assert.equal((await addCategory(p, site, { name: '식물/흙' })).created, false)
+  await assert.rejects(addCategory(p, site, { name: '없음/가' }), /추가하지 않았습니다/)
+  assert.equal(p.saves, 0)
+})
+test('a page that differs before or after the save is reported, and never saved twice', async (t) => {
+  const wrong = categoryPage(t, { misplace: true })
+  await assert.rejects(addCategory(wrong, site, { name: '식물/분갈이' }), /저장하지 않았습니다/)
+  assert.equal(wrong.saves, 0)
+  // A changed page after saving, a lost answer and a page that cannot be opened again all leave
+  // the result to be checked by hand.
+  for (const options of [{ tamper: (cats) => (cats[2].name = '메모장') }, { lost: true }, { blind: true }]) {
+    const p = categoryPage(t, options)
+    await assert.rejects(addCategory(p, site, { name: '식물/분갈이' }), (e) => e.code === 'CATEGORY_DIFFERENT')
+    assert.equal(p.saves, 1)
+  }
+})
+test('a move between two categories of the same name is left to the user', async (t) => {
+  const { pickCategory } = require(root + 'common.mjs')
+  const dom = new JSDOM('<div id="category-btn"><span class="mce-txt">물 주기</span></div>', { runScripts: 'outside-only' })
+  const w = dom.window,
+    d = w.document
+  t.after(() => w.close())
+  Object.defineProperty(w.HTMLElement.prototype, 'innerText', { get() { return this.textContent } })
+  const label = d.querySelector('.mce-txt')
+  const p = {
+    evaluate: async (fn, arg) => w.eval('(' + fn.toString() + ')')(arg),
+    click: async (s) => {
+      if (s === '#category-btn' && !d.querySelector('[role=option]'))
+        for (const [i, text] of ['식물', '- 물 주기', '여행', '- 물 주기', '- 바다'].entries()) {
+          const x = d.body.appendChild(d.createElement('div'))
+          x.setAttribute('role', 'option')
+          x.id = 'category-item-' + i
+          x.textContent = text
+        }
+      else if (s.startsWith('#category-item-')) label.textContent = d.querySelector(s).textContent.replace('- ', '')
+      return {}
+    },
+  }
+  await assert.rejects(pickCategory(p, '여행/물 주기'), /직접 바꿔/)
+  assert.equal(await pickCategory(p, '여행/바다'), '바다')
+  assert.equal(await pickCategory(p, '여행/물 주기'), '물 주기')
+})

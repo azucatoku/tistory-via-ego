@@ -8,6 +8,8 @@ Write a Tistory post with your AI agent, check it in the real editor on desktop 
 
 The agent drives [Ego Lite](https://github.com/citrolabs/ego-lite), a browser where you are already signed in to Tistory. It needs no Open API key and never asks for your password.
 
+Because it uses the same pages a person does, it is loosely coupled to Tistory. When Tistory rearranges a page, the agent finds the buttons and labels again as a person would. A step that is hard or unclear is not forced: the agent stops and tells you what to do by hand.
+
 ## What it does and does not do
 
 | Does | Does not |
@@ -17,6 +19,7 @@ The agent drives [Ego Lite](https://github.com/citrolabs/ego-lite), a browser wh
 | Compares text and photo order with both previews | Schedule posts, or delete posts and drafts |
 | Reopens the saved or published post and checks that nothing is missing | Change your skin, ads or blog settings |
 | Edits the wording, title, category, tags and thumbnail of live posts | Change the photos, formatting, visibility or date of live posts |
+| Adds a category you ask for, first or last in its group, saved at once | Rename, reorder or delete existing categories |
 
 ## Choose where it stops
 
@@ -82,6 +85,7 @@ Posts are published privately unless you say public. You can also set the thumbn
 | The result of a save is unknown | **Do not save again.** Check the draft list first. |
 | An upload stopped partway | Start again in a new tab. |
 | The preview differs from the manuscript | Find the difference before saving. |
+| The category page differs from what was expected after saving | **Do not run it again.** Check the category page yourself. |
 
 Alt text for uploaded photos cannot contain `"`, `&`, `<` or `>`, because Tistory escapes them twice. If you publish a saved draft yourself, check its featured image first.
 

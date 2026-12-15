@@ -300,3 +300,32 @@ test('a Lighthouse report keeps missing figures missing', () => {
   assert.equal(r.metrics['largest-contentful-paint'], null)
   assert.throws(() => lighthouse({ runtimeError: { code: 'error' } }))
 })
+
+const { findCategory } = require(root + 'common.mjs')
+const { parseCategory, placeOf } = require(root + 'category.mjs')
+test('a category is named alone or as parent and child', () => {
+  const menu = ['카테고리 없음', '식물', '- 식물 (비공개)', '- 물 주기', '여행', '- 바다', '- 물 주기']
+  const options = menu.map((text, i) => ({ id: 'category-item-' + i, text }))
+  const ids = (name) => findCategory(options, name).found.map((x) => x.id)
+  assert.deepEqual(ids('식물'), ['category-item-1'])
+  assert.deepEqual(ids('식물/식물'), ['category-item-2'])
+  assert.deepEqual(ids('여행/바다'), ['category-item-5'])
+  assert.deepEqual(ids('여행/물 주기'), ['category-item-6'])
+  assert.equal(ids('물 주기').length, 2)
+  assert.deepEqual(ids('없음/물 주기'), [])
+})
+test('a new category is checked and placed among the rows the page shows', () => {
+  assert.deepEqual(parseCategory({ name: '식물/분갈이' }), { name: '식물/분갈이', parent: '식물', leaf: '분갈이', position: 'last', topic: '주제 없음' })
+  for (const bad of [{}, { name: '가/나/다' }, { name: '가/ 나' }, { name: '가'.repeat(41) }, { name: '가', position: 'middle' }])
+    assert.throws(() => parseCategory(bad), undefined, JSON.stringify(bad))
+  const row = (parent, name, topic = '') => ({ parent, name, topic })
+  const rows = [row(null, '식물'), row('식물', '물 주기'), row('식물', '흙'), row(null, '메모')]
+  const names = (want) => placeOf(rows, parseCategory(want)).rows.map((x) => x.name)
+  assert.deepEqual(names({ name: '식물/분갈이' }), ['식물', '물 주기', '흙', '분갈이', '메모'])
+  assert.deepEqual(names({ name: '식물/분갈이', position: 'first' }), ['식물', '분갈이', '물 주기', '흙', '메모'])
+  assert.deepEqual(names({ name: '기록' }), ['식물', '물 주기', '흙', '메모', '기록'])
+  assert.deepEqual(names({ name: '기록', position: 'first' }), ['기록', '식물', '물 주기', '흙', '메모'])
+  assert.equal(placeOf(rows, parseCategory({ name: '식물/흙' })).exists, true)
+  assert.equal(placeOf(rows, parseCategory({ name: '메모/흙' })).exists, false)
+  assert.throws(() => placeOf(rows, parseCategory({ name: '없음/가' })), /상위 분류가 없습니다/)
+})

@@ -36,6 +36,7 @@
 !/skills/tistory-via-ego/scripts/writer.mjs
 !/skills/tistory-via-ego/scripts/preview.mjs
 !/skills/tistory-via-ego/scripts/publish.mjs
+!/skills/tistory-via-ego/scripts/category.mjs
 !/skills/tistory-via-ego/references/publish.md
 !/skills/tistory-via-ego/scripts/job.mjs
 !/skills/tistory-via-ego/scripts/common.mjs

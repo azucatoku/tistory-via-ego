@@ -119,34 +119,62 @@ export async function changeMode(p, name) {
 }
 // The next two work on a new post and on a published one. The caller checks the screen first.
 export async function pickCategory(p, name) {
+  const bare = (s) => s.replace(/\s*\(비공개\)$/, '')
+  const before = bare((await metadata(p)).category ?? '')
   await click(p, '#category-btn', '카테고리 목록 열기')
-  const all = await p.evaluate(() =>
-    [...document.querySelectorAll('[role=option]')].map((x) => ({
-      id: x.id,
-      name: x.innerText.trim().replace(/^-\s*/, ''),
-    })),
+  const options = await p.evaluate(() =>
+    [...document.querySelectorAll('[role=option]')].map((x) => ({ id: x.id, text: x.innerText })),
   )
-  // A hidden category carries a suffix that people leave out when they name it.
-  const exact = all.filter((x) => x.name === name)
-  const found = exact.length ? exact : all.filter((x) => x.name === name + ' (비공개)')
-  const near = all.filter((x) => x.name.includes(name) || name.includes(x.name))
+  const { found, near } = findCategory(options, name)
   requireThat(
     found.length === 1 && /^category-item-[-\d]+$/.test(found[0].id),
     '카테고리 없음 또는 중복: ' +
       name +
       '. 고를 수 있는 이름: ' +
-      (near.length ? near : all)
+      near
         .slice(0, 12)
-        .map((x) => x.name)
-        .join(', '),
+        .map((x) => (x.parent ? x.parent + '/' : '') + x.name)
+        .join(', ') +
+      '. 없는 분류는 사용자가 요청했을 때 {"do": "category"}로 만들 수 있습니다',
   )
+  // The button shows a name only. Moving between two categories of the same name could not be
+  // seen there, so that is left to the user.
+  const twins = options.filter((x) => bare(x.text.trim().replace(/^-\s*/, '')) === bare(found[0].name)).length
+  if (twins > 1 && before === bare(found[0].name)) {
+    await click(p, '#category-btn', '카테고리 목록 닫기')
+    requireThat(false, '같은 이름의 분류로 옮기는 것은 확인할 수 없습니다. 사용자에게 편집기에서 직접 바꿔 달라고 하세요')
+  }
   await click(p, '#' + found[0].id, '지정 카테고리 선택')
   const { category } = await metadata(p)
-  requireThat(
-    category.replace(/\s*\(비공개\)$/, '') === name.replace(/\s*\(비공개\)$/, ''),
-    '카테고리 대조 필요',
-  )
+  requireThat(bare(category) === bare(found[0].name), '카테고리 대조 필요')
   return category
+}
+/**
+ * The editor lists a child as "- 이름" right below its parent. A name is one of those names, or
+ * "상위/하위", which is how Tistory writes the path elsewhere.
+ */
+export function findCategory(options, name) {
+  let top = null
+  const all = options.map(({ id, text }) => {
+    const child = /^-\s/.test(text.trim())
+    const label = text.trim().replace(/^-\s*/, '')
+    if (!child) top = label
+    return { id, name: label, parent: child ? top : null }
+  })
+  // A hidden category carries a suffix that people leave out when they name it.
+  const pick = (list, want) => {
+    const exact = list.filter((x) => x.name === want)
+    return exact.length ? exact : list.filter((x) => x.name === want + ' (비공개)')
+  }
+  let found = pick(all, name)
+  const cut = name.indexOf('/')
+  if (!found.length && cut > 0) {
+    const [up, leaf] = [name.slice(0, cut), name.slice(cut + 1)]
+    found = pick(all.filter((x) => [up, up + ' (비공개)'].includes(x.parent)), leaf)
+  }
+  const leaf = name.split('/').pop()
+  const near = all.filter((x) => x.name.includes(leaf) || leaf.includes(x.name))
+  return { found, near: near.length ? near : all }
 }
 export async function addTags(p, names) {
   for (const name of names) {
