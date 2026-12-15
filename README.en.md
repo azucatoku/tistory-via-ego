@@ -8,6 +8,8 @@ Write a Tistory post with your AI agent, check it in the real editor on desktop 
 
 The agent drives [Ego Lite](https://github.com/citrolabs/ego-lite), a browser where you are already signed in to Tistory. It needs no Open API key and never asks for your password.
 
+Because it uses the same pages a person does, it is loosely coupled to Tistory. When Tistory rearranges a page, the agent finds the buttons and labels again as a person would. A step that is hard or unclear is not forced: the agent stops and tells you what to do by hand.
+
 ## What it does and does not do
 
 | Does | Does not |
