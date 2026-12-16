@@ -33,7 +33,7 @@ console.log(await V.verify(expected)) // ok가 true여야 한다
 |---|---|
 | `W.write(title, html, {before: 문자열})` | 한 곳에만 있는 문자열 앞에 넣는다. `after`, `replace`도 같다. 첨부 표기 안쪽은 고치지 않는다. |
 | `W.attach(title, [절대경로], {image})` | 현재 커서에 올린다. 사진 위치가 중요하면 `stage`의 photos를 쓴다. |
-| `W.picture(title, 0, {alt, caption, width, align, representative})` | 묶이지 않은 사진만 0부터 센다. 정렬은 alignLeft, alignCenter, alignRight. |
+| `W.picture(title, 0, {alt, caption, width, align, link, representative})` | 묶이지 않은 사진만 0부터 센다. 정렬은 alignLeft, alignCenter, alignRight. 출처는 `link`와 `alt`를 함께 쓴다. `representative`는 본문 사진 중 하나를 고를 때만 쓴다. 별도 파일은 [원고의 thumbnail](write.md)로 지정한다. |
 | `W.alt(title, 0, 설명)` | 묶인 사진을 포함해 모든 사진을 0부터 센다. |
 | `W.group(title, 1, 0)` | 두 번째 사진을 첫 번째 오른쪽에 묶는다. 묶은 뒤에는 번호가 달라진다. |
 | `W.template(title, 서식명)` | 저장된 서식을 넣는다. 광고나 스크립트가 든 서식은 쓰지 않는다. |

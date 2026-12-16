@@ -2,7 +2,7 @@
 import { basename, extname, isAbsolute } from 'node:path'
 import { hash, requireThat as check } from './common.mjs'
 import { decode } from './html.mjs'
-import { confirmImages, validateAlt } from './images.mjs'
+import { confirmImages, validateAlt, validateImageLink } from './images.mjs'
 
 export { hash }
 export const safeName = (s) =>
@@ -25,13 +25,15 @@ export function validatePhotos(html, photos = []) {
       (html.match(/data-tc-photo/g) || []).length === slots.length,
     '사진 자리 표시와 photos의 개수·번호(1부터 순서대로)를 맞추세요',
   )
-  photos.forEach(({ file, alt, caption, width } = {}, i) => {
+  photos.forEach(({ file, alt, caption, width, link } = {}, i) => {
     const label = i + 1 + '번째 사진: '
     check(typeof file === 'string' && isAbsolute(file), label + '로컬 파일의 절대 경로 필요')
     check(/^\.(png|webp|gif|jpe?g)$/i.test(extname(file)), label + '사진 형식 확인')
     check(typeof alt === 'string', label + '대체텍스트 필요. 장식용만 alt에 빈 문자열을 쓰세요')
     try {
       validateAlt(alt)
+      validateImageLink(link)
+      check(!link || alt.trim(), '링크가 있는 사진은 대체텍스트가 필요합니다')
     } catch (e) {
       throw Error(label + e.message)
     }
@@ -365,7 +367,7 @@ export function compare(expected, actual) {
   )
   return { ok: changed.length === 0, byteExact: actual.hash === expected.hash, changed }
 }
-export function checkPreviews(title, desktop, mobile, { images = 0, files = 0, media } = {}) {
+export function checkPreviews(title, desktop, mobile, { images = 0, files = 0, media, imageLinks } = {}) {
   for (const [label, x] of [
     ['PC', desktop],
     ['모바일', mobile],
@@ -375,6 +377,8 @@ export function checkPreviews(title, desktop, mobile, { images = 0, files = 0, m
       label + ' 본문 또는 제목 확인 필요',
     )
     check(x.textMatches === true, label + ' 미리보기 본문 불일치')
+    for (const [index, link] of Object.entries(imageLinks ?? {}))
+      check(x.imageLinks?.[index] === link, label + ' ' + (Number(index) + 1) + '번째 사진 링크 또는 새 창 설정 불일치')
     if (media)
       check(
         media.length === x.images && confirmImages(media, x.media ?? []),

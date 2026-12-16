@@ -641,6 +641,17 @@ function photoPage(t, { stuck = -1 } = {}) {
     img.setAttribute('src', cdn + id + '/' + tail + '/img.png')
     // The preview omits an empty description. The editor keeps it.
     if (meta.alt || (editing && meta.alt === '')) img.setAttribute('alt', meta.alt)
+    if (meta.link) {
+      const a = p.d.createElement('a')
+      img.replaceWith(a)
+      a.append(img)
+      a.href = meta.link
+      if (meta.newWindow) a.target = '_blank'
+      if (editing) {
+        f.dataset.link = meta.link
+        f.dataset.linkIslinknewwindow = String(meta.newWindow)
+      }
+    }
     if (editing) {
       f.dataset.keType = 'image'
       img.dataset.filename = meta.filename
@@ -660,6 +671,11 @@ function photoPage(t, { stuck = -1 } = {}) {
         caption = f.querySelector('figcaption'),
         meta = {}
       if (img.hasAttribute('alt')) meta.alt = img.getAttribute('alt')
+      if (f.dataset.link) {
+        meta.link = f.dataset.link
+        meta.newWindow = f.dataset.linkIslinknewwindow === 'true'
+        assert.equal(img.closest('a').href, meta.link)
+      }
       if (caption) meta.caption = caption.innerHTML
       held.push(token(/dna\/([^/]+\/[^/]+)\//.exec(img.src)[1], img.dataset.filename, meta))
       f.replaceWith('@@' + (held.length - 1) + '@@')
@@ -710,7 +726,7 @@ test('photos, captions and a video are placed, reviewed in order and saved once'
     title: '사진 글',
     blocks: [
       { heading: '첫째' },
-      { image: { file: files[0], alt: '첫 사진', caption: '"가" & 나' } },
+      { image: { file: files[0], alt: '첫 사진', caption: '"가" & 나', link: 'https://example.invalid/source?a=1&b=2' } },
       '첫째 설명',
       { heading: '둘째' },
       { image: { file: files[1], alt: '둘째 사진' } },
@@ -728,6 +744,12 @@ test('photos, captions and a video are placed, reviewed in order and saved once'
   assert.ok(order.every((n, i) => n > (order[i - 1] ?? -1)))
   const review = await w.review(ticket)
   assert.equal(review.expected.media.length, 3)
+  assert.equal(review.expected.imageLinks[0], 'https://example.invalid/source?a=1&b=2')
+  const privateLink = new URL('https://example.invalid/')
+  privateLink.username = 'test'
+  for (const link of ['javascript:void(0)', privateLink.href, 'file:///example', '']) {
+    assert.throws(() => compose({ title: '사진 글', blocks: [{ image: { file: files[0], alt: '사진', link } }] }), /사진 링크/)
+  }
   assert.match(review.warnings.join(), /장식용 사진 1장/)
   for (const tamper of [
     // Same text and same photo order, but a photo under the wrong paragraph.
@@ -737,12 +759,14 @@ test('photos, captions and a video are placed, reviewed in order and saved once'
     (s) => s.replace('abcdefghijk', 'zzzzzzzzzzz'),
     // Only a photo marked decorative may come back without a description.
     (s) => s.replace(' alt="둘째 사진"', ''),
+    (s) => s.replace('source?', 'elsewhere?'),
+    (s) => s.replace('target="_blank"', 'target="_self"'),
   ]) {
     p.tamper = (s) => {
       assert.notEqual(tamper(s), s)
       return tamper(s)
     }
-    await assert.rejects(w.review(ticket), /순서 또는 (캡션|대체텍스트)/)
+    await assert.rejects(w.review(ticket), /순서 또는 (캡션|대체텍스트)|사진 링크/)
   }
   p.tamper = null
   await w.save(ticket, review)
@@ -1015,7 +1039,7 @@ async function liveBlog(t, settings) {
           '<input type="radio" id="open20"><input type="radio" id="open15"><input type="radio" id="open0"><span class="dates"></span><div class="options"></div><button id="unpublish-btn"></button><button id="publish-btn"></button>'
         const shown = (editing && b.show) ?? editing?.visibility
         pick(shown === '비공개' ? 'open0' : 'open20')
-        panel = { comments: true, topic: '선택 안 함', thumbnail: 'first/photo', ...editing?.panel }
+        panel = { comments: true, topic: '선택 안 함', thumbnail: 'first/photo', ...panel, ...editing?.panel }
         if (moved && editing) panel.topic = moved
         draw()
         return {}
@@ -1240,6 +1264,19 @@ test('a post is published once, privately unless told otherwise', async (t) => {
   const second = await b.run({ until: 'publish', visibility: 'public', title: '둘째' })
   assert.equal(second.ok, true, JSON.stringify(second))
   assert.deepEqual([b.posts[0].visibility, b.presses, b.posts.length], ['공개', 4, 4])
+})
+test('preview and save can set a separate cover without permission to publish', async (t) => {
+  const b = await liveBlog(t)
+  await writeFile(join(b.dir, 'cover.webp'), 'x')
+  const thumbnail = 'cover.webp'
+  assert.match((await b.run({ until: 'preview', thumbnail: 'missing.webp' })).message, /찾을 수 없/)
+  const preview = await b.run({ until: 'preview', thumbnail })
+  assert.equal(preview.thumbnailChecked, true, JSON.stringify(preview))
+  const saved = await b.run({ until: 'save', thumbnail })
+  assert.equal(saved.ok, true, JSON.stringify(saved))
+  assert.equal(saved.thumbnailChecked, false)
+  assert.match(saved.warnings.join(), /썸네일/)
+  assert.equal(b.presses, 0)
 })
 test('the thumbnail, topic and comments are set and checked after publishing', async (t) => {
   const b = await liveBlog(t, { publish: true })

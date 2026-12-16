@@ -100,6 +100,10 @@ async function look(p, site, title, mobile) {
         textMatches,
         videos: root.querySelectorAll('iframe').length,
         imageRows: imgs.map((el) => [el.getAttribute('src'), el.getAttribute('alt')]),
+        imageLinks: imgs.map((img) => {
+          const a = img.closest('a[href]')
+          return a?.target === '_blank' ? a.href : null
+        }),
         images: imgs.length,
         unloaded: imgs.filter((x) => !x.complete || !x.naturalWidth).length,
         files: root.querySelectorAll('.fileblock').length,

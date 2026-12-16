@@ -48,6 +48,15 @@ export const sameImage = (want, got) =>
 export function confirmImages(want, got) {
   return want.length === got.length && want.every((item, i) => sameImage(item, got[i]))
 }
+export function validateImageLink(link) {
+  if (link === undefined) return
+  const url = typeof link === 'string' && URL.canParse(link) && new URL(link)
+  check(
+    url && ['https:', 'http:'].includes(url.protocol) && !url.username && !url.password &&
+      !/[\s<>"\\\u0000-\u001f]/.test(link) && /^https?:\/\//i.test(link),
+    '사진 링크에는 http 또는 https 주소를 쓰세요',
+  )
+}
 export function validateAlt(alt) {
   check(
     typeof alt === 'string' && (alt === '' || alt.trim()) && !/[\r\n\0]/.test(alt),

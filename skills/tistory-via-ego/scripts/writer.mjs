@@ -28,10 +28,10 @@ import {
   compare,
   checkPreviews,
 } from './draft.mjs'
-import { imageKeys, confirmImages, decorative, validateAlt, setImageAlt } from './images.mjs'
+import { imageKeys, confirmImages, decorative, validateAlt, validateImageLink, setImageAlt } from './images.mjs'
 import { outline } from './layout.mjs'
 import { showPreview } from './preview.mjs'
-import { allowed, choose, closePanel, fillPanel, openPanel, press } from './publish.mjs'
+import { allowed, checkOptions, choose, closePanel, fillPanel, openPanel, press, readPanel } from './publish.mjs'
 import { basename, isAbsolute } from 'node:path'
 import { stat } from 'node:fs/promises'
 const timeout = { timeout: 8000 }
@@ -388,11 +388,16 @@ export function writer(p, site, session = null) {
   }
   async function stage(draft, options) {
     validateDraft(draft)
+    if (draft.thumbnail !== undefined) {
+      check(typeof draft.thumbnail === 'string' && isAbsolute(draft.thumbnail), '썸네일 절대 경로 필요')
+      await checkOptions({ thumbnail: draft.thumbnail })
+    }
     const photos = draft.photos ?? []
     await localFiles(photos.map((x) => x.file))
     await blank()
     await inspect(draft.html)
     const ticket = await begin(draft.title, options)
+    if (draft.thumbnail) ticket.thumbnailFile = draft.thumbnail
     try {
       if (draft.category) await category(draft.title, draft.category)
       if (draft.tags?.length) await tags(draft.title, draft.tags)
@@ -424,17 +429,22 @@ export function writer(p, site, session = null) {
           .contentDocument.querySelectorAll('figure[data-ke-type=image] img'),
       ].map((el) => (el.dataset.filename || '').normalize('NFC')),
     )
-    for (const { file, alt, caption, width } of photos) {
+    for (const { file, alt, caption, width, link } of photos) {
       const index = names.indexOf(basename(file).normalize('NFC'))
       check(
         index !== -1 && names.lastIndexOf(basename(file).normalize('NFC')) === index,
         '올린 사진을 찾을 수 없습니다: ' + basename(file),
       )
-      await picture(title, index, { alt, caption, width })
+      await picture(title, index, { alt, caption, width, link })
     }
     await mode(title, 'HTML')
     const old = await cm(p)
-    return replaceBody(title, old, weave(old, html, photos))
+    const result = await replaceBody(title, old, weave(old, html, photos))
+    // The uploaded order can differ from the final order of the placeholders.
+    active.imageLinks = Object.fromEntries(
+      photos.flatMap(({ link }, i) => link ? [[i, new URL(link).href]] : []),
+    )
+    return result
   }
   async function write(title, html, options = {}) {
     await mode(title, 'HTML')
@@ -521,6 +531,16 @@ export function writer(p, site, session = null) {
         document.querySelector('#editor-tistory_ifr').contentDocument.querySelectorAll(s).length,
       selector,
     )
+    // After a long run of images the sticky toolbar can replace the original one.
+    // Scroll the editor container, leaving the insertion point alone.
+    if (n)
+      await p.evaluate(() => {
+        const editor = document.querySelector('#editor-tistory_ifr')
+        const main = editor?.closest('main')
+        if (main?.scrollTop) main.scrollTop = 0
+        const button = document.querySelector('button[aria-label="첨부"]')
+        if (button?.getBoundingClientRect().top < 0) button.scrollIntoView({ block: 'start' })
+      })
     await click(p, 'loc=role:button[name="첨부"]', '첨부 파일 선택')
     const pending = p.waitForFileChooser({ timeout: 6000 })
     await click(p, image ? 'text="사진"' : 'text="파일"', '첨부 유형 선택')
@@ -558,9 +578,11 @@ export function writer(p, site, session = null) {
   async function picture(
     title,
     index,
-    { alt, caption, width, align, representative = false } = {},
+    { alt, caption, width, align, link, representative = false } = {},
   ) {
     if (alt !== undefined) validateAlt(alt)
+    validateImageLink(link)
+    check(!link || alt?.trim(), '링크가 있는 사진은 대체텍스트가 필요합니다')
     await mode(title, '기본모드')
     check(Number.isInteger(index) && index >= 0, '단일 사진 번호 확인')
     check(!align || ['alignLeft', 'alignCenter', 'alignRight'].includes(align), '정렬값 오류')
@@ -580,7 +602,7 @@ export function writer(p, site, session = null) {
     }
     if (alt !== undefined) await setImageAlt(p, site, active, index, alt, true)
     const result = await p.evaluate(
-      ({ index, caption, width, align }) => {
+      ({ index, caption, width, align, link }) => {
         const d = document.querySelector('#editor-tistory_ifr').contentDocument
         const f = d.querySelectorAll('figure[data-ke-type=image]')[index],
           img = f.querySelector('img')
@@ -594,6 +616,19 @@ export function writer(p, site, session = null) {
           img.height = Math.round((width * img.naturalHeight) / img.naturalWidth)
         }
         if (align) f.dataset.keStyle = align
+        // Mirror the figure and anchor produced by the editor's image link dialog.
+        // Tistory serializes them when switching modes. Never edit an attachment token.
+        if (link) {
+          const a = img.closest('a') || d.createElement('a')
+          if (!a.parentNode) {
+            img.replaceWith(a)
+            a.append(img)
+          }
+          f.dataset.link = a.href = link
+          f.dataset.linkIslinknewwindow = 'true'
+          f.dataset.linkTitle = a.title = img.alt
+          a.target = '_blank'
+        }
         f.dispatchEvent(new Event('input', { bubbles: true }))
         return {
           alt: img.alt,
@@ -602,8 +637,9 @@ export function writer(p, site, session = null) {
           align: f.dataset.keStyle,
         }
       },
-      { index, caption, width, align },
+      { index, caption, width, align, link },
     )
+    if (link) (active.imageLinks ??= {})[index] = new URL(link).href
     await click(p, 'textarea.textarea_tit', '닫고 편집기 복귀')
     return { ...result, representative }
   }
@@ -651,6 +687,18 @@ export function writer(p, site, session = null) {
     await inspect(s)
     return fingerprint(site, m, s)
   }
+  // The thumbnail belongs to the settings panel, never to the body. Close with
+  // Cancel and read the panel back. No visibility, schedule or publish action here.
+  async function cover(file) {
+    await openPanel(p)
+    try {
+      const state = file ? await fillPanel(p, { thumbnail: file }) : await readPanel(p)
+      return state.thumbnail
+    } finally {
+      await closePanel(p)
+      await p.waitForFunction(() => !document.querySelector('#publish-btn')?.offsetWidth, undefined, timeout)
+    }
+  }
   async function review(ticket) {
     const { title } = ticket
     check(active?.documentId === ticket.documentId && site === ticket.site, '다른 탭의 작업입니다')
@@ -681,10 +729,16 @@ export function writer(p, site, session = null) {
       '편집기의 글·분류·태그가 입력한 원고와 다릅니다. 저장하지 마세요',
     )
     expected.media = media
+    expected.imageLinks = active.imageLinks
     expected.files = active.files
     const desktop = await preview(title)
     const mobile = await preview(title, { mobile: true })
     checkPreviews(title, desktop, mobile, { ...active, media })
+    if (active.thumbnailFile) {
+      const key = await cover(active.thumbnailFile)
+      check(key && key === await cover(), '설정 창을 다시 열었을 때 썸네일이 다릅니다')
+      expected.thumbnail = key
+    }
     check(hash(await cm(p)) === expected.hash, '미리보기 중 본문 변경')
     const silent = media.filter(decorative).length
     const warnings = []
@@ -731,6 +785,11 @@ export function writer(p, site, session = null) {
     expected.files = seen.files
     const matches = compare(seen, expected)
     check(matches.ok && matches.byteExact, '미리보기 이후 내용 변경. 다시 검토하세요')
+    if (active.thumbnailFile) {
+      check(seen.thumbnail && seen.thumbnail === await cover(), '미리보기 후 썸네일이 달라졌습니다')
+      expected.thumbnail = seen.thumbnail
+    }
+    expected.imageLinks = active.imageLinks
     check(
       !/\[##_(?:Image\w*|File)\|[^|]*undefined/i.test(await cm(p)),
       '첨부 경로에 undefined가 있습니다',
@@ -818,13 +877,17 @@ export function writer(p, site, session = null) {
       const mobile = await preview(expected.title, { mobile: true })
       altOk = confirmImages(media, desktop.media) && confirmImages(media, mobile.media)
       if (!altOk) result.changed.push('imageAltOrOrder')
-      checkPreviews(expected.title, desktop, mobile, { media, files: expected.files })
+      checkPreviews(expected.title, desktop, mobile, { media, files: expected.files, imageLinks: expected.imageLinks })
     } catch (e) {
       result.ok = false
       result.previewError = e.message
       if (altOk !== false) result.changed.push('preview')
     }
     if (media.length && altOk !== null) result.altOk = altOk
+    if (expected.thumbnail) {
+      const key = await cover().catch(() => null)
+      result.thumbnailChecked = key === expected.thumbnail
+    }
     return result
   }
   return {

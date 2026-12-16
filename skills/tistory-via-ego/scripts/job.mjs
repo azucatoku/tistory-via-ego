@@ -36,7 +36,7 @@ function read(input, folder) {
       (input.until === 'publish' && ['private', 'public'].includes(input.visibility)),
     'visibility는 publish에서만 쓰며 private 또는 public입니다',
   )
-  for (const k of ['thumbnail', 'topic', 'comments'])
+  for (const k of ['topic', 'comments'])
     check(input[k] === undefined || input.until === 'publish', k + '는 publish에서만 씁니다')
   check(!input.blocks !== !input.html, 'blocks와 html 중 하나만 쓰세요')
   check(
@@ -167,6 +167,15 @@ async function readBack(task, site, expected, mine) {
 async function write(input, path) {
   const draft = read(input, dirname(path))
   const { title } = draft
+  if (typeof input.thumbnail === 'string') {
+    check(input.thumbnail.trim(), '썸네일 파일 경로를 확인하세요')
+    input.thumbnail = resolve(dirname(path), local(input.thumbnail))
+  }
+  if (input.until !== 'publish' && input.thumbnail !== undefined) {
+    check(typeof input.thumbnail === 'string', '썸네일 파일 경로를 확인하세요')
+    await checkOptions(input)
+    draft.thumbnail = input.thumbnail
+  }
   if (input.until === 'compose') {
     const file = await keepBoth(
       path.replace(/(\.json)?$/i, '.draft.json'),
@@ -177,8 +186,6 @@ async function write(input, path) {
   const site = origin(input.site)
   if (input.until === 'publish') {
     await allowed(site, 'publish')
-    if (typeof input.thumbnail === 'string')
-      input.thumbnail = resolve(dirname(path), local(input.thumbnail))
     await checkOptions(input)
   }
   return alone(site, () => enterAndSave(site, input, draft, hash(path)))
@@ -217,7 +224,12 @@ async function enterAndSave(site, input, draft, name) {
     const ticket = await W.stage(draft, { repeat: publishing })
     const checked = await W.review(ticket)
     result = { ok: true, done: '미리보기까지 확인했습니다. 저장하지 않았습니다', title }
+    if (checked.expected.thumbnail) result.thumbnailChecked = true
     if (input.until === 'save') result = await saveOnce(task, site, W, ticket, checked, mine)
+    if (input.until === 'save' && checked.expected.thumbnail && !result.thumbnailChecked) {
+      result.thumbnailChecked = false
+      note(result, '별도 썸네일의 저장을 확인할 수 없습니다. 다시 저장하지 말고 발행할 때 같은 파일을 확인하세요.')
+    }
     if (publishing)
       result = await publishOnce(task, site, W, ticket, checked, input)
     if (publishing && result.ok && ticket.same)
@@ -340,8 +352,12 @@ async function saveOnce(task, site, W, ticket, checked, mine) {
   }
   try {
     const back = await readBack(task, site, checked.expected, mine())
-    if (back.ok)
-      return { ok: true, done: '임시저장하고 다시 열어 원고와 같은 것을 확인했습니다', title }
+    if (back.ok) {
+      const result = { ok: true, done: '임시저장하고 다시 열어 원고와 같은 것을 확인했습니다', title }
+      if (checked.expected.thumbnail)
+        result.thumbnailChecked = back.thumbnailChecked === true
+      return result
+    }
     const changed = back.changed.filter((x) => x !== 'preview')
     if (!changed.length) return unverified('다시 연 글의 미리보기 확인 실패. ' + back.previewError)
     return {
