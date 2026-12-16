@@ -49,7 +49,7 @@ export function validatePhotos(html, photos = []) {
   )
 }
 
-export function validateDraft({ title, category, tags = [], html, photos }) {
+export function validateDraft({ title, category, tags = [], html, photos, linkCards = [] }) {
   check(safeName(title), '한 줄 제목 필요')
   check(category === undefined || safeName(category), '카테고리 이름 확인')
   check(
@@ -64,6 +64,19 @@ export function validateDraft({ title, category, tags = [], html, photos }) {
     '본문이 비었거나 기존 첨부 토큰이 있습니다',
   )
   validatePhotos(html, photos)
+  check(Array.isArray(linkCards), 'linkCards는 글 끝에 붙일 링크 카드 주소 목록입니다')
+  const seen = new Set()
+  for (const link of linkCards) {
+    check(
+      typeof link === 'string' && /^https?:\/\/[^\s<>"\\]+$/i.test(link) && URL.canParse(link) &&
+        !/[?&](?:credential|signature|access_token)=/i.test(link),
+      '링크 카드에는 공개 글의 http 또는 https 주소를 쓰세요',
+    )
+    const url = new URL(link)
+    check(!url.username && !url.password && !seen.has(url.href), '링크 카드 주소 중복 또는 인증 정보 확인')
+    seen.add(url.href)
+  }
+  check(!seen.size || !/data-ke-type=["']opengraph["']/i.test(html), '링크 카드는 linkCards에만 넣으세요')
 }
 
 // Allow a short outline as an alternative to hand-authored HTML. Text never becomes markup.
@@ -157,7 +170,7 @@ function tableBlock({ caption, headers, rows }) {
   )
 }
 
-export function compose({ title, category, tags = [], blocks, toc = false }) {
+export function compose({ title, category, tags = [], blocks, toc = false, linkCards }) {
   check(Array.isArray(blocks) && blocks.some((b) => b !== ''), '문단이 필요합니다')
   const photos = []
   // Deeper headings stay out of the contents list.
@@ -244,6 +257,7 @@ export function compose({ title, category, tags = [], blocks, toc = false }) {
       })
       .join('\n')
   const draft = { title, category, tags, html, ...(photos.length && { photos }) }
+  if (linkCards !== undefined) draft.linkCards = linkCards
   validateDraft(draft)
   return draft
 }
@@ -367,7 +381,7 @@ export function compare(expected, actual) {
   )
   return { ok: changed.length === 0, byteExact: actual.hash === expected.hash, changed }
 }
-export function checkPreviews(title, desktop, mobile, { images = 0, files = 0, media, imageLinks } = {}) {
+export function checkPreviews(title, desktop, mobile, { images = 0, files = 0, media, imageLinks, linkCards } = {}) {
   for (const [label, x] of [
     ['PC', desktop],
     ['모바일', mobile],
@@ -377,6 +391,11 @@ export function checkPreviews(title, desktop, mobile, { images = 0, files = 0, m
       label + ' 본문 또는 제목 확인 필요',
     )
     check(x.textMatches === true, label + ' 미리보기 본문 불일치')
+    if (linkCards?.length)
+      check(
+        JSON.stringify(x.linkCards) === JSON.stringify(linkCards) && !x.bareCardUrl,
+        label + ' 링크 카드 주소·순서 또는 중복 주소 줄을 확인하세요',
+      )
     for (const [index, link] of Object.entries(imageLinks ?? {}))
       check(x.imageLinks?.[index] === link, label + ' ' + (Number(index) + 1) + '번째 사진 링크 또는 새 창 설정 불일치')
     if (media)

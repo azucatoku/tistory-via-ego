@@ -16,6 +16,7 @@ Because it uses the same pages a person does, it is loosely coupled to Tistory. 
 |---|---|
 | Turns notes into a post with headings, tables and quotes | Publish or edit on a blog where you have not switched it on |
 | Adds alt text, captions and source links to photos and sets a separate cover | Make a post public unless you say so |
+| Appends native Tistory link cards and removes duplicate URL lines | Save when card order or destinations differ |
 | Compares text and photo order with both previews | Schedule posts, or delete posts and drafts |
 | Reopens the saved or published post and checks that nothing is missing | Change your skin, ads or blog settings |
 | Edits the wording, title, category, tags and thumbnail of live posts | Change the photos, formatting, visibility or date of live posts |

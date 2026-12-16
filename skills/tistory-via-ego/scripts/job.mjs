@@ -20,7 +20,7 @@ import { writer } from './writer.mjs'
 
 const STEPS = ['compose', 'preview', 'save', 'publish']
 const KEYS =
-  'until visibility thumbnail topic comments site replaceAutosave title category tags toc blocks html photos'.split(
+  'until visibility thumbnail topic comments site replaceAutosave title category tags toc blocks html photos linkCards'.split(
     ' ',
   )
 
@@ -51,6 +51,7 @@ function read(input, folder) {
   const draft = blocks
     ? compose({ title, category, tags, toc, blocks })
     : { title, category, tags, html, ...(photos && { photos }) }
+  if (input.linkCards !== undefined) draft.linkCards = input.linkCards
   validateDraft(draft)
   return draft
 }

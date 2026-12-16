@@ -73,15 +73,25 @@ async function look(p, site, title, mobile) {
       const root =
         d.querySelector('.contents_style') || d.querySelector('.entry-content,.article-view')
       if (!root) throw Error('스킨 본문 영역 확인 필요')
-      const imgs = [...root.querySelectorAll('img')]
+      const og = 'figure[data-ke-type=opengraph],figure.og-block'
+      const imgs = [...root.querySelectorAll('img')].filter((img) => !img.closest(og))
+      const linkCards = [...root.querySelectorAll(og)].map((el) => {
+        const link = el.querySelector('a[href]')
+        return link && link.textContent.trim() ? link.href : null
+      })
+      const bareCardUrl = [...root.querySelectorAll('p')].some((el) => {
+        const value = el.textContent.trim()
+        return !el.closest(og) && URL.canParse(value) && linkCards.includes(new URL(value).href)
+      })
       // Compare locally in the page. Return a boolean, never the rendered article.
       const source = document.querySelector('.cm-s-tistory-html')?.CodeMirror?.getValue()
       const original = document.createElement('template')
       const tokens = /\[##_[\s\S]*?_##\]/g
       original.innerHTML = (source || '').replace(tokens, '')
+      original.content.querySelectorAll(og).forEach((el) => el.remove())
       const normalize = (s) => s.normalize('NFC').replace(/[\s\u200b\ufeff]/g, '')
       let rendered = root.innerText
-      if (source?.match(tokens)) {
+      if (source?.match(tokens) || linkCards.length) {
         // Tistory generates labels, captions and file sizes for these tokens.
         const clone = root.cloneNode(true)
         clone
@@ -98,6 +108,8 @@ async function look(p, site, title, mobile) {
         width: f.offsetWidth,
         textLength: root.innerText.length,
         textMatches,
+        linkCards,
+        bareCardUrl,
         videos: root.querySelectorAll('iframe').length,
         imageRows: imgs.map((el) => [el.getAttribute('src'), el.getAttribute('alt')]),
         imageLinks: imgs.map((img) => {

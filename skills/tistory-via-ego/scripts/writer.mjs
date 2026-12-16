@@ -310,8 +310,8 @@ export function writer(p, site, session = null) {
     await changeMode(p, name)
     return name
   }
-  async function inspect(html) {
-    const result = await p.evaluate(({ h, video }) => {
+  async function inspect(html, cards = []) {
+    const result = await p.evaluate(({ h, video, cards }) => {
       const tpl = document.createElement('template')
       tpl.innerHTML = h
       const body = tpl.content,
@@ -325,7 +325,8 @@ export function writer(p, site, session = null) {
           }
         })
         .filter((id) => !ids.includes(id)).length
-      const rawImages = [...body.querySelectorAll('img')].map((el) => [
+      const og = 'figure[data-ke-type=opengraph],figure.og-block'
+      const rawImages = [...body.querySelectorAll('img')].filter((el) => !el.closest(og)).map((el) => [
         el.getAttribute('src'),
         el.getAttribute('alt'),
       ])
@@ -362,13 +363,18 @@ export function writer(p, site, session = null) {
             /[?&](?:credential|signature|access_token)=/i.test(a.value)
           )
             note('만료되는 서명 주소', a.name)
-          if (a.name === 'style' && /url\s*\(|expression\s*\(|@import/i.test(a.value))
-            note('외부 자원을 부르는 스타일', a.name)
+          if (a.name === 'style' && /url\s*\(|expression\s*\(|@import/i.test(a.value)) {
+            // Only Tistory's generated card thumbnail may use a CSS background URL.
+            const card = e.matches('div.og-image') && e.closest(og)
+            const generated = card && cards.includes(card.querySelector('a[href]')?.href) &&
+              /^\s*background-image:\s*url\(\s*(['"]?)https?:\/\/[^'"()\s<>\\]+\1\s*\)\s*;?\s*$/i.test(a.value)
+            if (!generated) note('외부 자원을 부르는 스타일', a.name)
+          }
           if (a.name === 'data-ke-type' && a.value === 'html') note('HTML 블록', a.name)
         }
       }
       return { rawImages, bad: [...found], missing, duplicates: ids.length - new Set(ids).size }
-    }, { h: html, video: VIDEO.source })
+    }, { h: html, video: VIDEO.source, cards })
     check(
       !result.bad.length,
       '허용되지 않은 HTML: ' +
@@ -403,11 +409,74 @@ export function writer(p, site, session = null) {
       if (draft.tags?.length) await tags(draft.title, draft.tags)
       if (photos.length) await place(draft.title, draft.html, photos)
       else await write(draft.title, draft.html)
+      if (draft.linkCards?.length) await appendCards(draft.title, draft.linkCards)
     } catch (e) {
       // The title is already in the editor. Hand back the ticket so the caller can report it.
       throw Object.assign(e, { code: e.code ?? 'STAGE_INCOMPLETE', ticket })
     }
     return ticket
+  }
+  // Let the editor fetch and render each card. Never synthesize OG markup or CDN URLs.
+  async function appendCards(title, links) {
+    await mode(title, '기본모드')
+    const cards = []
+    for (const link of links) {
+      await editing(title)
+      const boundary = await p.evaluate((next) => {
+        const d = document.querySelector('#editor-tistory_ifr').contentDocument
+        let line = d.body.lastElementChild
+        if (!next || !line?.matches('p') || line.textContent.trim() || line.querySelector(':not(br)')) {
+          line = d.createElement('p')
+          line.append(d.createElement('br'))
+          d.body.append(line)
+        }
+        d.body.focus()
+        d.getSelection().collapse(line, 0)
+        return d.body.children.length - 1
+      }, cards.length > 0)
+      await p.keyboard.paste(link)
+      const pasted = await p.evaluate((url) => {
+        const d = document.querySelector('#editor-tistory_ifr').contentDocument
+        const line = d.body.lastElementChild
+        return line?.matches('p') && line.textContent.trim() === url &&
+          line.contains(d.getSelection().focusNode)
+      }, link)
+      check(pasted, '링크 카드용 주소를 본문 끝에 붙여넣지 못했습니다')
+      await p.keyboard.press('Enter')
+      cards.push(new URL(link).href)
+      await p.waitForFunction(
+        (urls) => {
+          const d = document.querySelector('#editor-tistory_ifr').contentDocument
+          const items = [...d.querySelectorAll('figure[data-ke-type=opengraph],figure.og-block')]
+          return items.length === urls.length && items.every((item, i) => {
+            const a = item.querySelector('a[href]')
+            return a?.href === urls[i] && a.textContent.trim()
+          })
+        },
+        cards,
+        { timeout: 20000 },
+      ).catch(() => { throw Error('링크 카드가 만들어지지 않았거나 주소가 다릅니다. 주소 줄을 지우지 않았습니다') })
+      const cleaned = await p.evaluate(({ url, boundary }) => {
+        const d = document.querySelector('#editor-tistory_ifr').contentDocument
+        const card = [...d.querySelectorAll('figure[data-ke-type=opengraph],figure.og-block')].at(-1)
+        if (card?.querySelector('a[href]')?.href !== url) return false
+        let line = card.previousElementSibling
+        const blank = (el) => el?.matches('p') && !el.textContent.trim() && !el.querySelector(':not(br)')
+        while (blank(line)) line = line.previousElementSibling
+        const text = line?.textContent.trim()
+        if (line?.matches('p') && URL.canParse(text) && new URL(text).href === url &&
+            [...d.body.children].indexOf(line) >= boundary) {
+          if (line.querySelector(':not(a,br,span)') || line.parentNode !== d.body) return false
+          line.remove()
+        }
+        d.body.dispatchEvent(new Event('input', { bubbles: true }))
+        return true
+      }, { url: cards.at(-1), boundary })
+      check(cleaned, '링크 카드 옆의 주소 줄을 확인하세요')
+    }
+    await mode(title, 'HTML')
+    check(active.outline && active.outline === await digest(await cm(p)), '링크 카드 추가 중 본문 변경')
+    active.linkCards = cards
   }
   async function localFiles(files, image = true) {
     for (const file of files) {
@@ -680,11 +749,11 @@ export function writer(p, site, session = null) {
     const { flow, ...result } = await showPreview(p, site, title, options)
     return result
   }
-  async function proof(title) {
+  async function proof(title, linkCards = active?.linkCards) {
     const m = await guard(title),
       s = await cm(p)
     check(s?.trim() && !/^<p[^>]*>(?:&nbsp;|<br\s*\/?>)?<\/p>$/.test(s.trim()), '비어 있는 HTML')
-    await inspect(s)
+    await inspect(s, linkCards)
     return fingerprint(site, m, s)
   }
   // The thumbnail belongs to the settings panel, never to the body. Close with
@@ -710,7 +779,8 @@ export function writer(p, site, session = null) {
       const rows = await p.evaluate(() =>
         [
           ...document.querySelector('#editor-tistory_ifr').contentDocument.querySelectorAll('img'),
-        ].map((el) => [el.getAttribute('src'), el.getAttribute('alt')]),
+        ].filter((el) => !el.closest('figure[data-ke-type=opengraph],figure.og-block'))
+          .map((el) => [el.getAttribute('src'), el.getAttribute('alt')]),
       )
       media = imageKeys(site, rows)
       const planned = new Map([...active.originals.map((m) => [m.key, m.alt]), ...requested])
@@ -729,6 +799,7 @@ export function writer(p, site, session = null) {
       '편집기의 글·분류·태그가 입력한 원고와 다릅니다. 저장하지 마세요',
     )
     expected.media = media
+    expected.linkCards = active.linkCards
     expected.imageLinks = active.imageLinks
     expected.files = active.files
     const desktop = await preview(title)
@@ -782,6 +853,7 @@ export function writer(p, site, session = null) {
     )
     const expected = await proof(title)
     expected.media = seen.media
+    expected.linkCards = seen.linkCards
     expected.files = seen.files
     const matches = compare(seen, expected)
     check(matches.ok && matches.byteExact, '미리보기 이후 내용 변경. 다시 검토하세요')
@@ -868,7 +940,7 @@ export function writer(p, site, session = null) {
     await drafts(expected.title)
     await changeMode(p, 'HTML')
     await filled()
-    const actual = await proof(expected.title)
+    const actual = await proof(expected.title, expected.linkCards)
     const result = { ...compare(expected, actual), actual }
     const media = expected.media ?? []
     let altOk = null
@@ -877,7 +949,7 @@ export function writer(p, site, session = null) {
       const mobile = await preview(expected.title, { mobile: true })
       altOk = confirmImages(media, desktop.media) && confirmImages(media, mobile.media)
       if (!altOk) result.changed.push('imageAltOrOrder')
-      checkPreviews(expected.title, desktop, mobile, { media, files: expected.files, imageLinks: expected.imageLinks })
+      checkPreviews(expected.title, desktop, mobile, { media, files: expected.files, imageLinks: expected.imageLinks, linkCards: expected.linkCards })
     } catch (e) {
       result.ok = false
       result.previewError = e.message

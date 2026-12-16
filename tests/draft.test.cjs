@@ -717,6 +717,60 @@ function photoPage(t, { stuck = -1 } = {}) {
   }
   return p
 }
+function cardPage(t, wrong = false) {
+  const p = photoPage(t)
+  const d = p.d.querySelector('iframe').contentDocument
+  const { paste, press } = p.keyboard
+  p.keyboard.paste = async (value) => {
+    if (!value.startsWith('https://')) return paste(value)
+    const line = d.getSelection().focusNode
+    line.textContent = value
+    d.getSelection().collapse(line, 1)
+  }
+  p.keyboard.press = async (key) => {
+    if (key !== 'Enter') return press(key)
+    const line = d.body.lastElementChild
+    const url = wrong ? site + '/other' : line.textContent
+    const figure = d.createElement('figure')
+    figure.dataset.keType = 'opengraph'
+    figure.innerHTML = '<a href="' + url + '"><div class="og-image" style="background-image: url(&quot;https://img.example.invalid/cover.webp&quot;);"></div><p class="og-title">관련 글</p></a>'
+    line.after(figure, d.createElement('p'))
+  }
+  return p
+}
+test('Enter creates native footer cards and only their URL lines are removed', async (t) => {
+  const p = cardPage(t)
+  const w = writer(p, site)
+  const linkCards = [site + '/one', site + '/two']
+  const ticket = await w.stage(compose({ title: draft.title, blocks: ['원문'], linkCards }))
+  assert.equal((p.html.match(/data-ke-type="opengraph"/g) ?? []).length, 2)
+  assert.ok(!p.html.includes('<p>https://'))
+  const review = await w.review(ticket)
+  assert.deepEqual([...review.desktop.linkCards], linkCards)
+  assert.deepEqual([...review.mobile.linkCards], linkCards)
+  for (const tamper of [
+    (s) => s.replace('/two"', '/other"'),
+    (s) => s + '<p>' + linkCards[0] + '</p>',
+  ]) {
+    p.tamper = tamper
+    await assert.rejects(w.review(ticket), /링크 카드|본문 불일치/)
+  }
+  p.tamper = null
+  await w.save(ticket, review)
+  assert.equal(p.saves, 1)
+})
+test('bad links, failed cards and unexpected background styles cannot reach save', async (t) => {
+  for (const linkCards of [site, [site, site + '/'], ['javascript:void(0)'], ['file:///example']])
+    assert.throws(() => validateDraft({ ...draft, linkCards }), /링크 카드/)
+  const p = cardPage(t, true)
+  await assert.rejects(writer(p, site).stage({ ...draft, linkCards: [site + '/one'] }), /링크 카드/)
+  assert.equal(p.d.querySelector('iframe').contentDocument.querySelector('figure').previousElementSibling.textContent, site + '/one')
+  assert.equal(p.saves, 0)
+  await assert.rejects(writer(cardPage(t), site).stage({
+    ...draft, html: '<div class="og-image" style="background-image:url(https://img.example.invalid/x)"></div>',
+    linkCards: [site + '/one'],
+  }), /스타일/)
+})
 test('photos, captions and a video are placed, reviewed in order and saved once', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'tc-photo-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
