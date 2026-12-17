@@ -186,7 +186,12 @@ export function outline({ html, target, links = false }) {
     n.childNodes.forEach(go)
   }
   go(top)
-  return { items: JSON.stringify(out), comparable }
+  const grid = [...top.querySelectorAll('table')].map((t) =>
+    [...t.rows].map((row) => [...row.cells].map((c) =>
+      [c.tagName, c.rowSpan, c.colSpan, c.textContent.normalize('NFC').replace(/\s+/g, ' ').trim()],
+    )),
+  )
+  return { items: JSON.stringify(out), comparable, grid: JSON.stringify(grid) }
 }
 
 // A fresh, empty agent tab only. Never render the original skin or run supplied scripts.

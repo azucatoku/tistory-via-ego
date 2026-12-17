@@ -445,7 +445,7 @@ const TASKS = {
   ],
   // Without confirm, show what would change and keep a copy of the post. With it, change it.
   edit: [
-    ['site', 'id', 'replace', ...EDITABLE, 'confirm', 'folder'],
+    ['site', 'id', 'replace', 'tables', ...EDITABLE, 'confirm', 'folder'],
     async ({ site, id, replace, confirm, folder, ...wish }) => {
       site = origin(site)
       await allowed(site, 'edit')

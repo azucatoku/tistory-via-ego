@@ -163,6 +163,7 @@ async function look(p, site, title, mobile) {
   const shown = await p.evaluate(outline, { target: 'preview' })
   result.flow = shown.items
   result.flowMatches = wanted.comparable ? wanted.items === shown.items : result.textMatches
+  result.tablesMatch = wanted.grid === shown.grid
   await click(p, 'loc=role:button[name="닫기"]', '미리보기 닫기')
   await p.waitForFunction(() => !document.querySelector('iframe[srcdoc]'), undefined, timeout)
   result.media = imageKeys(site, imageRows)

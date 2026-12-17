@@ -11,11 +11,31 @@ const {
   insert,
   weave,
   rewrite,
+  editTables,
   fragile,
   fingerprint,
   compare,
   checkPreviews,
 } = require(root + 'draft.mjs')
+
+test('replace one table, preserve surrounding text, escape cells and reject risky scopes', () => {
+  const old = '<table><tr><td>old</td></tr></table>'
+  const src = old + '<p>keep</p>' + old
+  const table = { caption: 'List', headers: ['Name'], rows: [['<b>A</b>'], ['B']] }
+  const single = { index: 2, table }
+  const changed = editTables(src, single)
+  assert.ok(changed.html.startsWith(old + '<p>keep</p><table>'))
+  assert.match(changed.html, /&lt;b&gt;A&lt;\/b&gt;/)
+  const all = { whole: true, expect: 2, blocks: ['New', { table }] }
+  const rebuilt = editTables(src, all)
+  assert.doesNotMatch(rebuilt.html, /keep|old/)
+  assert.match(rebuilt.changes[0].after, /3행/)
+  for (const spec of [{ ...all, expect: 1 }, { ...all, blocks: ['x'] }, { index: 0, table },
+    { ...single, table: { ...table, rows: [[1, 2]] } }, { ...all, index: 1 }])
+    assert.throws(() => editTables(src, spec))
+  for (const bad of ['<img src="x">', '<script>', '[##_Image|x_##]', '<table>' + old + '</table>'])
+    assert.throws(() => editTables(src + bad, all))
+})
 const { imageKeys } = require(root + 'images.mjs')
 const { writer } = require(root + 'writer.mjs')
 const { showPreview } = require(root + 'preview.mjs')

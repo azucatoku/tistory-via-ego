@@ -143,7 +143,7 @@ function videoBlock(url) {
     '" width="560" height="315" frameborder="0" allowfullscreen="true"></iframe></figure>'
   )
 }
-function tableBlock({ caption, headers, rows }) {
+function tableBlock({ caption, headers, rows }, bare = false) {
   check(
     safeName(caption) &&
       Array.isArray(headers) &&
@@ -157,17 +157,58 @@ function tableBlock({ caption, headers, rows }) {
   const body = rows
     .map((row) => '<tr>' + row.map((x) => '<td>' + cell(x) + '</td>').join('') + '</tr>')
     .join('')
-  return (
-    '<div class="tc-scroll" role="region" aria-label="' +
-    escape(caption) +
-    '" tabindex="0" style="max-width:100%;overflow-x:auto"><table><caption>' +
+  const table =
+    '<table><caption>' +
     escape(caption) +
     '</caption><thead><tr>' +
     head +
     '</tr></thead><tbody>' +
     body +
-    '</tbody></table></div>'
+    '</tbody></table>'
+  if (bare) return table
+  return '<div class="tc-scroll" role="region" aria-label="' + escape(caption) +
+    '" tabindex="0" style="max-width:100%;overflow-x:auto">' + table + '</div>'
+}
+
+// A table by number, or an explicitly requested rebuild of a table-based document.
+// Never accept replacement HTML or silently discard embedded media.
+export function editTables(source, spec) {
+  const tables = [...source.matchAll(/<table\b[^>]*>[\s\S]*?<\/table\s*>/gi)]
+  const count = (s, tag) => s.match(new RegExp('<' + tag + '\\b', 'gi'))?.length ?? 0
+  check(
+    tables.length && tables.length === count(source, 'table') &&
+      tables.length === (source.match(/<\/table\s*>/gi)?.length ?? 0) &&
+      !fragile(source).length && !/<!--|\[##_|<\/?(?:iframe|img|video|audio|input|template)\b/i.test(source),
+    '첨부나 중첩 표가 없는 일반 표 문서를 확인하세요',
   )
+  const keys = Object.keys(spec ?? {})
+  const summary = (s) => '표 ' + count(s, 'table') + '개, 머리글 포함 ' + count(s, 'tr') + '행, 링크 ' + count(s, 'a') + '개'
+  let html, item, before, after
+  if (spec?.whole === true) {
+    const { blocks, expect } = spec
+    check(keys.every((k) => ['whole', 'expect', 'blocks'].includes(k)) &&
+      expect === tables.length && Array.isArray(blocks) && blocks.some((b) => b?.table) &&
+      blocks.every((b) => typeof b === 'string' || Array.isArray(b) || b?.p || b?.heading || b?.table),
+    '표 문서 전체 교체에는 기존 표 개수와 문단·소제목·표를 적으세요')
+    check(!/<(?!\/?(?:p|br|hr|div|span|a|h[1-6]|b|i|u|strong|em|ul|ol|li|table|caption|thead|tbody|tfoot|tr|th|td|col|colgroup)\b|figure\b[^>]*data-ke-type="opengraph"|\/figure>)[a-z/!]/i.test(source),
+      '일반 표 문서와 링크 카드만 전체 교체할 수 있습니다')
+    html = compose({ title: '표', blocks }).html
+    item = '본문 전체 교체 (기존 문단·링크 카드 포함)'
+    before = summary(source)
+    after = summary(html)
+  } else {
+    const { index, table } = spec ?? {}
+    check(keys.every((k) => ['index', 'table'].includes(k)) && table &&
+      Number.isInteger(index) && index >= 1 && index <= tables.length, '바꿀 표 번호와 내용을 확인하세요')
+    const { index: at, 0: old } = tables[index - 1]
+    const next = tableBlock(table, true)
+    html = source.slice(0, at) + next + source.slice(at + old.length)
+    item = index + '번째 표 교체'
+    before = summary(old)
+    after = summary(next)
+  }
+  check(!/\[##_|_##\]/.test(html) && html !== source, '표 변경 내용이나 첨부 기호를 확인하세요')
+  return { html, changes: [{ item, before, after }] }
 }
 
 export function compose({ title, category, tags = [], blocks, toc = false, linkCards }) {

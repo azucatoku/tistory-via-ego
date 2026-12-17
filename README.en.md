@@ -19,7 +19,7 @@ Because it uses the same pages a person does, it is loosely coupled to Tistory. 
 | Appends native Tistory link cards and removes duplicate URL lines | Save when card order or destinations differ |
 | Compares text and photo order with both previews | Schedule posts, or delete posts and drafts |
 | Reopens the saved or published post and checks that nothing is missing | Change your skin, ads or blog settings |
-| Edits the wording, title, category, tags and thumbnail of live posts | Change the photos, formatting, visibility or date of live posts |
+| Edits the wording, tables, title, category, tags and thumbnail of live posts | Change the body photos, visibility or date of live posts |
 | Adds a category you ask for, first or last in its group, saved at once | Rename, reorder or delete existing categories |
 
 ## Choose where it stops
@@ -69,6 +69,8 @@ After you [switch them on](#publishing-and-editing):
 > $tistory-via-ego In post 42, change "every 5 days" to "every 7 days".
 
 ## Publishing and editing
+
+You can replace a single table with updated rows or rebuild an entire table-based post from structured blocks. A full rebuild also replaces existing links and formatting.
 
 Both are off at first. To use them, create `.tistory-via-ego.json` in your home folder yourself and list the blog.
 

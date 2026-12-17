@@ -14,7 +14,7 @@ import {
   removeTag,
   requireThat as check,
 } from './common.mjs'
-import { fragile, rewrite, safeName, sameTags, stable, tagKey, uniqueTags } from './draft.mjs'
+import { editTables, fragile, rewrite, safeName, sameTags, stable, tagKey, uniqueTags } from './draft.mjs'
 import { decode } from './html.mjs'
 import { outline } from './layout.mjs'
 import { showPreview } from './preview.mjs'
@@ -247,7 +247,9 @@ export async function planEdit(p, site, id, { replace, ...wish }) {
       '이 글에는 HTML로 바꾸면 손상될 수 있는 요소가 있어 문구를 고치지 않습니다: ' + parts.join(', '),
     )
   }
-  const next = replace ? rewrite(original.html, replace) : { html: original.html, changes: [] }
+  check(!replace || wish.tables === undefined, '표 수정과 문구 교체는 따로 실행하세요')
+  const next = wish.tables !== undefined ? editTables(original.html, wish.tables)
+    : replace ? rewrite(original.html, replace) : { html: original.html, changes: [] }
   const changes = [...next.changes]
   const before = (original.panel = await peek(p))
   const visibility = Object.keys(RADIO).find((k) => RADIO[k] === before.chosen)
@@ -293,7 +295,7 @@ export async function applyEdit(p, fresh, site, plan, replace) {
   const { id, original, html, wish } = plan
   await allowed(site, 'edit')
   let tab = p
-  if (replace) {
+  if (replace || wish.tables) {
     check((await cm(p)) === original.html, '편집기 내용이 읽은 글과 다릅니다')
     await replaceWords(p, site, original.title, html, replace)
   } else {
@@ -301,7 +303,7 @@ export async function applyEdit(p, fresh, site, plan, replace) {
     await openEditor(tab, site, id)
   }
   try {
-    return await finishEdit(tab, site, plan, replace ? html : null)
+    return await finishEdit(tab, site, plan, replace || wish.tables ? html : null)
   } catch (e) {
     if (e.code !== 'PUBLISH_UNCERTAIN') await closePanel(tab)
     throw e
@@ -360,12 +362,19 @@ async function replaceWords(p, site, title, html, replace) {
     await showPreview(p, site, title),
     await showPreview(p, site, title, { mobile: true }),
   ]
-  const before = await views()
+  const before = replace ? await views() : null
   await click(p, '.cm-s-tistory-html', 'HTML 본문 선택')
   await p.keyboard.press(process.platform === 'darwin' ? 'Meta+a' : 'Control+a')
   await p.keyboard.paste(html)
   check((await cm(p)) === html, '붙여넣기 결과 불일치')
   const after = await views()
+  if (!replace) {
+    for (const v of after) {
+      check(v.flowMatches && v.tablesMatch, '표의 셀 또는 미리보기 본문이 원고와 다릅니다')
+      check(!v.overflow, '표 문서가 미리보기 너비를 넘습니다')
+    }
+    return
+  }
   // Expect the page as it was with only these words changed. Where the words also appear across
   // tags, which rewrite() leaves alone, compare the page with its own HTML instead.
   const text = (s) =>
