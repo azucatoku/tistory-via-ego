@@ -1077,11 +1077,11 @@ async function liveBlog(t, settings) {
     p.waitForSelector = async (s) => assert.ok(d.querySelector(s), s)
     p.goto = async (to) => {
       const { pathname, searchParams } = new URL(to)
-      if (pathname === '/42' || pathname.startsWith('/category/')) {
+      if (pathname === '/42' || pathname === '/614' || pathname.startsWith('/category/')) {
         at(pathname + new URL(to).search)
-        const live = b.posts.find((x) => x.id === '42')
+        const live = b.posts.find((x) => x.id === '42' || x.id === '614')
         const path = '/category/' + encodeURIComponent(live.category)
-        if (pathname === '/42') {
+        if (pathname === '/' + live.id) {
           d.body.innerHTML = '<div class="another_category"><a href="' + path + '">글</a></div>'
           return
         }
@@ -1090,7 +1090,7 @@ async function liveBlog(t, settings) {
           return
         }
         const src = encodeURIComponent('/dna/' + (b.wrongPhoto || live.panel.thumbnail) + '/img.webp')
-        d.body.innerHTML = '<a href="/42"><img src="/thumb?fname=' + src + '"></a>'
+        d.body.innerHTML = '<a href="/' + live.id + '"><img src="/thumb?fname=' + src + '"></a>'
         const img = d.querySelector('img')
         img.scrollIntoView = () => {}
         for (const k of ['complete', 'naturalHeight', 'naturalWidth', 'offsetHeight'])
@@ -1384,6 +1384,14 @@ test('preview and save can set a separate cover without permission to publish', 
   assert.equal(saved.thumbnailChecked, false)
   assert.match(saved.warnings.join(), /썸네일/)
   assert.equal(b.presses, 0)
+})
+test('a new public post verifies the cover in its category without a second publish', async (t) => {
+  const b = await liveBlog(t, { publish: true })
+  await writeFile(join(b.dir, 'cover.png'), 'x')
+  const result = await b.run({ until: 'publish', visibility: 'public', category: '식물', thumbnail: 'cover.png' })
+  assert.equal(result.ok, true, JSON.stringify(result))
+  assert.equal(result.categoryCover.checked, true)
+  assert.equal(b.presses, 1)
 })
 test('the thumbnail, topic and comments are set and checked after publishing', async (t) => {
   const b = await liveBlog(t, { publish: true })

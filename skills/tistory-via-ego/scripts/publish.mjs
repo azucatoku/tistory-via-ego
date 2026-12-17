@@ -376,6 +376,8 @@ export async function planEdit(p, site, id, { replace, ...wish }) {
       ? ['분류를 바꾸면 티스토리가 홈주제도 바꿀 수 있습니다. 비공개 글이라 되돌리지 못합니다']
       : []
   // The code stands for this post on this blog in this state, and for this exact change.
+  if (!replace && !wish.tables && fragile(original.html).length)
+    notes.push('본문에 민감한 요소가 있어 HTML을 편집하지 않습니다. 저장 후 원문과 대조합니다.')
   const { title, category, tags } = original
   const separate = !!(wish.thumbnail && (replace || wish.tables))
   const code = hash(

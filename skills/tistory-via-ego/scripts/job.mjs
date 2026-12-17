@@ -319,6 +319,12 @@ async function publishOnce(task, site, W, ticket, checked, options) {
       await confirmPost(p, site, id, { title, category, tags, html, panel }),
       '발행된 글이 원고와 다릅니다',
     )
+    if (options.thumbnail && visibility === 'public' && category &&
+        category !== '카테고리' && !category.endsWith(' (비공개)')) {
+      result.categoryCover = await verifyCategoryCover(await task.newPage(), site, id, {
+        category: category.split('/').pop().trim(), panel,
+      })
+    }
     return {
       ok: true,
       done: SHOWN[visibility] + '로 발행하고 원고와 같은 것을 확인했습니다',
