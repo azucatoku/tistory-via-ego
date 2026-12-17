@@ -5,6 +5,18 @@ const { mkdtemp, writeFile, readFile, utimes, rm } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const root = '../skills/tistory-via-ego/scripts/'
+test('table readback accepts editor formatting and rejects changes to links, cells or order', (t) => {
+  const { sameTableDocument } = require(root + 'publish.mjs')
+  const dom = new JSDOM('', { runScripts: 'outside-only' })
+  t.after(() => dom.window.close())
+  const same = dom.window.eval('(' + sameTableDocument + ')')
+  const a = '<p><a href="/a">A  · B</a></p><table><tbody><tr><td>x</td><td>y</td></tr></tbody></table>'
+  const b = a.replace('<table>', '\n<table data-ke-align="alignLeft">\n').replace('  ·', ' &middot;')
+  assert.equal(same([a, b]), true)
+  for (const change of [b.replace('/a"', '/b"'), b.replace('x', 'z'),
+    b.replace('x</td><td>y', 'xy'), b.replace('x</td><td>y', 'y</td><td>x')])
+    assert.equal(same([a, change]), false)
+})
 const {
   compose,
   validateDraft,

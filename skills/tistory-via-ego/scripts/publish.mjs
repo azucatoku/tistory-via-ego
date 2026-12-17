@@ -196,6 +196,27 @@ export async function press(p, agreed) {
 
 // The same HTML apart from how characters are spelled and how attachments are signed.
 const canonical = (html) => decode(stable(html)).replaceAll('\u00a0', ' ').trim()
+// In HTML mode Tistory indents rows, reorders attributes and adds default table alignment.
+// Restrict this comparison to structured table edits. Keep cell boundaries and links.
+export function sameTableDocument([left, right]) {
+  const tree = (html) => {
+    const t = document.createElement('template')
+    t.innerHTML = html
+    const read = (n) => {
+      if (n.nodeType === 3) {
+        const text = n.nodeValue.replace(/[\s\u00a0]+/g, ' ')
+        return text === ' ' && !n.parentElement?.matches('td,th,p,a,span,b,caption') ? null : text
+      }
+      if (n.nodeType !== 1) return [n.nodeType, n.nodeValue]
+      if (n.matches('table[data-ke-align="alignLeft"]')) n.removeAttribute('data-ke-align')
+      if (n.matches('div.tc-scroll[style]')) n.setAttribute('style', n.style.cssText)
+      const attrs = [...n.attributes].map((a) => [a.name, a.value]).sort()
+      return [n.tagName, attrs, [...n.childNodes].map(read).filter((v) => v !== null)]
+    }
+    return JSON.stringify([...t.content.childNodes].map(read).filter((v) => v !== null))
+  }
+  return tree(left) === tree(right)
+}
 const digest = async (p, html) => {
   const { items, comparable } = await p.evaluate(outline, { html, links: true })
   return comparable ? hash(items) : hash(stable(html))
@@ -207,7 +228,9 @@ export async function confirmPost(p, site, id, wanted, { exact = false } = {}) {
     found.title === wanted.title &&
     found.category === wanted.category &&
     sameTags(found.tags, wanted.tags) &&
-    (exact
+    (wanted.tableEdit
+      ? await p.evaluate(sameTableDocument, [found.html, wanted.html])
+      : exact
       ? canonical(found.html) === canonical(wanted.html)
       : (await digest(p, found.html)) === (await digest(p, wanted.html)))
   if (!same || !Object.keys(wanted.panel ?? {}).length) return same
@@ -326,6 +349,7 @@ async function finishEdit(p, site, { id, original, wish }, html) {
   for (const name of without(original.tags, tags)) await removeTag(p, name)
   await addTags(p, without(tags, original.tags))
   const wanted = { title: wish.title ?? original.title, category, tags, html: html ?? original.html }
+  if (wish.tables) wanted.tableEdit = true
   const m = await metadata(p)
   check(
     m.title === wanted.title && m.category === category && sameTags(m.tags, tags),
