@@ -72,6 +72,8 @@ After you [switch them on](#publishing-and-editing):
 
 You can replace a single table with updated rows or rebuild an entire table-based post from structured blocks. A full rebuild also replaces existing links and formatting.
 
+When changing a live post's body and cover together, the tool saves and verifies the body before saving the cover separately. It checks that the new image loads on the public category page and reports partial saves without repeating them.
+
 Both are off at first. To use them, create `.tistory-via-ego.json` in your home folder yourself and list the blog.
 
 ```json

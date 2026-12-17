@@ -13,6 +13,7 @@ import {
   pickCategory,
   removeTag,
   requireThat as check,
+  route,
 } from './common.mjs'
 import { editTables, fragile, rewrite, safeName, sameTags, stable, tagKey, uniqueTags } from './draft.mjs'
 import { decode } from './html.mjs'
@@ -222,7 +223,7 @@ const digest = async (p, html) => {
   return comparable ? hash(items) : hash(stable(html))
 }
 /** Read a post back from its edit screen and compare it with what was meant to be there. */
-export async function confirmPost(p, site, id, wanted, { exact = false } = {}) {
+async function matchingPost(p, site, id, wanted, exact) {
   const found = await post(p, site, id, 'editor')
   const same =
     found.title === wanted.title &&
@@ -233,9 +234,81 @@ export async function confirmPost(p, site, id, wanted, { exact = false } = {}) {
       : exact
       ? canonical(found.html) === canonical(wanted.html)
       : (await digest(p, found.html)) === (await digest(p, wanted.html)))
-  if (!same || !Object.keys(wanted.panel ?? {}).length) return same
-  const shown = await peek(p)
-  return Object.keys(wanted.panel).every((k) => shown[k] === wanted.panel[k])
+  if (!same) return null
+  if (!Object.keys(wanted.panel ?? {}).length) return found
+  found.panel = await peek(p)
+  return Object.keys(wanted.panel).every((k) => found.panel[k] === wanted.panel[k]) ? found : null
+}
+export async function confirmPost(p, site, id, wanted, { exact = false } = {}) {
+  return !!(await matchingPost(p, site, id, wanted, exact))
+}
+// Follow the public post's own category link and its visible pagination. The
+// thumbnail proxy may replace a broken image with a perfectly loadable icon.
+export async function verifyCategoryCover(p, site, id, { category, panel }) {
+  check(panel.thumbnail, '저장한 썸네일을 식별할 수 없습니다')
+  await p.goto(site + '/' + id)
+  const article = await p.evaluate(({ site, category }) => {
+    const links = [...document.links].filter((a) => {
+      if (a.origin !== site || !a.pathname.startsWith('/category/')) return false
+      try {
+        return decodeURIComponent(a.pathname).replace(/\/$/, '').split('/').pop() === category
+      } catch { return false }
+    })
+    const own = links.filter((a) => a.closest('.another_category,.category,.cate,.txt_category'))
+    const paths = [...new Set((own.length ? own : links).map((a) => a.pathname))]
+    return { paths, canonical: document.querySelector('link[rel=canonical]')?.href }
+  }, { site, category })
+  const url = new URL(await p.url())
+  const path = url.pathname.replace(/\/$/, '')
+  check(path === '/' + id || path.startsWith('/entry/'), '공개 글 주소를 확인하세요')
+  await route(p, site, path)
+  check(article.paths.length === 1, '공개 글에서 카테고리 링크를 하나로 정할 수 없습니다')
+  const categoryPath = article.paths[0].replace(/\/$/, '')
+  const targets = ['/' + id, path]
+  const canonical = article.canonical && new URL(article.canonical)
+  if (canonical && canonical.origin === site && canonical.pathname.startsWith('/entry/'))
+    targets.push(canonical.pathname)
+  let next = site + categoryPath
+  for (let page = 1; next && page <= 50; page++) {
+    await p.goto(next)
+    const current = await route(p, site, categoryPath)
+    check(Number(current.searchParams.get('page') ?? 1) === page, '카테고리 페이지 번호 확인 필요')
+    const row = await p.evaluate(({ site, targets, categoryPath, page }) => {
+      const links = [...document.links].filter((a) => a.origin === site && a.offsetWidth)
+      const matches = links.filter((a) => targets.includes(a.pathname.replace(/\/$/, '')) &&
+        !a.closest('aside,nav,footer,header,.sidebar,#sidebar,.related-articles'))
+      const cards = matches.filter((a) => a.querySelector('img'))
+      const more = links.find((a) => a.pathname.replace(/\/$/, '') === categoryPath &&
+        a.search === '?page=' + (page + 1))
+      if (!matches.length) return { next: more?.href }
+      if (cards.length !== 1) return { missing: true }
+      const img = cards[0].querySelector('img')
+      img.scrollIntoView({ block: 'center' })
+      return { found: true }
+    }, { site, targets, categoryPath, page })
+    check(!row.missing, '글의 목록 이미지가 없거나 여러 개입니다')
+    if (!row.found) {
+      next = row.next
+      continue
+    }
+    const loaded = ({ site, targets, key }) => {
+      const images = [...document.images].filter((img) => {
+        const a = img.closest('a[href]')
+        return a?.origin === site && targets.includes(a.pathname.replace(/\/$/, '')) &&
+          !a.closest('aside,nav,footer,header,.sidebar,#sidebar,.related-articles') &&
+          img.offsetWidth && img.offsetHeight && img.complete && img.naturalWidth && img.naturalHeight
+      })
+      if (images.length !== 1) return false
+      const url = new URL(images[0].currentSrc || images[0].src)
+      const upload = new URL(url.searchParams.get('fname') || url.href, url)
+      return upload.pathname.startsWith('/dna/' + key + '/')
+    }
+    const args = { site, targets, key: panel.thumbnail }
+    await p.waitForFunction(loaded, args, { timeout: 8000 }).catch(() => {})
+    check(await p.evaluate(loaded, args), '목록 이미지가 저장한 사진과 다르거나 로드되지 않았습니다')
+    return { url: next, checked: true }
+  }
+  throw Error('공개 카테고리의 목록에서 해당 글을 찾지 못했습니다')
 }
 // Opening the panel and cancelling it changes nothing.
 async function peek(p) {
@@ -304,17 +377,43 @@ export async function planEdit(p, site, id, { replace, ...wish }) {
       : []
   // The code stands for this post on this blog in this state, and for this exact change.
   const { title, category, tags } = original
+  const separate = !!(wish.thumbnail && (replace || wish.tables))
   const code = hash(
     JSON.stringify([site, String(id), stable(original.html), title, category, tags, before]) +
-      JSON.stringify([stable(next.html), replace ?? null, wish, picture]),
+      JSON.stringify([stable(next.html), replace ?? null, wish, picture]) +
+      (separate ? 'separate-cover' : ''),
   ).slice(0, 12)
-  return { id, original, html: next.html, changes, notes, code, wish }
+  return { id, original, html: next.html, changes, notes, code, wish, picture, separate }
 }
 /**
  * Apply a planned edit. p is the tab that planEdit() left open in HTML mode. fresh is an untouched
  * one: when no words change, the body never leaves the form in which Tistory stores it.
  */
 export async function applyEdit(p, fresh, site, plan, replace) {
+  if (!plan.separate) return editOnce(p, fresh, site, plan, replace)
+  // With an HTML change and a new cover in one save, the editor and og:image
+  // can show the new upload while the public category still has an empty fname.
+  const { thumbnail, ...wish } = plan.wish
+  const body = await editOnce(p, fresh, site, { ...plan, wish }, replace)
+  let verified = false
+  try {
+    const original = await matchingPost(await fresh(), site, plan.id, body.wanted, true)
+    check(original, '저장된 본문과 발행 정보를 확인할 수 없습니다')
+    verified = true
+    check(hash(await readFile(thumbnail)) === plan.picture, '확인한 썸네일 파일이 바뀌었습니다')
+    const cover = await editOnce(null, fresh, site, {
+      id: plan.id, original, wish: { thumbnail }, coverOnly: true,
+    })
+    cover.notes.unshift(...body.notes)
+    return cover
+  } catch (e) {
+    const status = !verified ? '본문 수정 결과를 확인하지 못해 썸네일을 지정하지 않았습니다'
+      : e.code === 'PUBLISH_UNCERTAIN' ? '본문은 확인했으나 썸네일 저장 결과가 불확실합니다'
+      : '본문은 저장됐고 썸네일은 따로 저장하지 못했습니다'
+    throw failure(status + '. ' + e.message, 'EDIT_SPLIT_STOPPED')
+  }
+}
+async function editOnce(p, fresh, site, plan, replace) {
   const { id, original, html, wish } = plan
   await allowed(site, 'edit')
   let tab = p
@@ -332,7 +431,7 @@ export async function applyEdit(p, fresh, site, plan, replace) {
     throw e
   }
 }
-async function finishEdit(p, site, { id, original, wish }, html) {
+async function finishEdit(p, site, { id, original, wish, coverOnly }, html) {
   const start = await metadata(p)
   check(
     start.title === original.title &&
@@ -359,10 +458,14 @@ async function finishEdit(p, site, { id, original, wish }, html) {
   const notes = []
   const { topic, chosen, button, date } = original.panel
   const moved = await readPanel(p)
+  if (coverOnly)
+    check(['thumbnail', 'comments', 'topic'].every((k) => moved[k] === original.panel[k]),
+      '발행 정보가 그사이 바뀌었습니다')
   const keep = wish.topic === undefined && moved.topic !== topic
   if (keep && moved.topicLocked)
     notes.push('분류를 바꾸면서 티스토리가 홈주제도 바꿨습니다: ' + topic + ' → ' + moved.topic)
   wanted.panel = {
+    ...(coverOnly ? { topic: moved.topic, comments: moved.comments } : {}),
     ...(await fillPanel(p, keep && !moved.topicLocked ? { ...wish, topic } : wish)),
     chosen,
     button,

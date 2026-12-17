@@ -1077,6 +1077,26 @@ async function liveBlog(t, settings) {
     p.waitForSelector = async (s) => assert.ok(d.querySelector(s), s)
     p.goto = async (to) => {
       const { pathname, searchParams } = new URL(to)
+      if (pathname === '/42' || pathname.startsWith('/category/')) {
+        at(pathname + new URL(to).search)
+        const live = b.posts.find((x) => x.id === '42')
+        const path = '/category/' + encodeURIComponent(live.category)
+        if (pathname === '/42') {
+          d.body.innerHTML = '<div class="another_category"><a href="' + path + '">글</a></div>'
+          return
+        }
+        if (!searchParams.has('page')) {
+          d.body.innerHTML = '<a href="' + path + '?page=2">2</a>'
+          return
+        }
+        const src = encodeURIComponent('/dna/' + (b.wrongPhoto || live.panel.thumbnail) + '/img.webp')
+        d.body.innerHTML = '<a href="/42"><img src="/thumb?fname=' + src + '"></a>'
+        const img = d.querySelector('img')
+        img.scrollIntoView = () => {}
+        for (const k of ['complete', 'naturalHeight', 'naturalWidth', 'offsetHeight'])
+          Object.defineProperty(img, k, { value: k === 'complete' ? true : b.broken ? 0 : 200 })
+        return
+      }
       if (pathname === '/manage/post') return goto(to)
       if (pathname === '/manage/posts') {
         at(pathname)
@@ -1187,6 +1207,7 @@ async function liveBlog(t, settings) {
         panel: { ...panel, ...b.settle },
       }
       if (b.dropped) throw Error('no answer')
+      b.edits?.push(structuredClone(now))
       if (editing) Object.assign(editing, b.keep ? { ...now, html: b.keep(p.html) } : now)
       else
         b.posts.unshift({
@@ -1682,6 +1703,66 @@ test('the details of a published post change only as shown', async (t) => {
     changes.map((x) => x.before),
     ['카테고리', '분류 없음'],
   )
+})
+test('save body first, then only the cover, and check the image on category page two', async (t) => {
+  const b = await liveBlog(t, { edit: true })
+  const { job } = require(root + 'job.mjs')
+  b.edits = []
+  const live = { id: '42', title: '봄', html: '<p>이전</p>', category: '식물', tags: [],
+    date: '2022-02-10 09:00', visibility: '공개', panel: { thumbnail: 'old/one' } }
+  b.posts.push(live)
+  const edit = async (changes, confirm) => {
+    await writeFile(b.file, JSON.stringify({ do: 'edit', site, id: 42, ...changes, confirm }))
+    return job(b.file)
+  }
+  const wish = { thumbnail: 'cover.webp', replace: [{ from: '이전', to: '새 글' }] }
+  await writeFile(join(b.dir, wish.thumbnail), 'image')
+  const plan = await edit(wish)
+  assert.equal(plan.steps.length, 2)
+  assert.equal(b.presses, 0)
+  const done = await edit(wish, plan.confirm)
+  assert.equal(done.ok, true, JSON.stringify(done))
+  assert.equal(done.categoryCover.checked, true)
+  assert.match(done.categoryCover.url, /page=2$/)
+  assert.deepEqual(b.edits.map((x) => [x.html, x.panel.thumbnail]), [
+    ['<p>새 글</p>', 'old/one'], ['<p>새 글</p>', 'new/coverwebp'],
+  ])
+  assert.equal(live.date, '2022-02-10 09:00')
+  b.wrongPhoto = 'other/photo'
+  const only = { thumbnail: 'second.webp' }
+  await writeFile(join(b.dir, only.thumbnail), 'another')
+  const wrong = await edit(only, (await edit(only)).confirm)
+  assert.equal(wrong.code, 'CATEGORY_COVER_UNVERIFIED')
+  assert.equal(b.presses, 3)
+  b.wrongPhoto = null
+  b.broken = true
+  const broken = { thumbnail: 'cover.webp' }
+  assert.equal((await edit(broken, (await edit(broken)).confirm)).code, 'CATEGORY_COVER_UNVERIFIED')
+  assert.equal(b.presses, 4)
+  live.visibility = '비공개'
+  const hidden = await edit(only, (await edit(only)).confirm)
+  assert.equal(hidden.ok, true)
+  assert.equal(hidden.categoryCover, null)
+  assert.equal(b.presses, 5)
+})
+test('a failed table readback stops before the second save', async (t) => {
+  const b = await liveBlog(t, { edit: true })
+  const { job } = require(root + 'job.mjs')
+  b.posts.push({ id: '42', title: '봄', html: '<table><tr><td>1</td></tr></table>',
+    category: '식물', tags: [], visibility: '공개', date: '2022-02-10 09:00' })
+  const input = { do: 'edit', site, id: 42, thumbnail: 'cover.webp',
+    tables: { index: 1, table: { caption: '새 표', headers: ['수량'], rows: [[2]] } } }
+  await writeFile(join(b.dir, input.thumbnail), 'image')
+  await writeFile(b.file, JSON.stringify(input))
+  const plan = await job(b.file)
+  assert.equal(plan.steps.length, 2)
+  b.keep = (html) => html.replace('<td>2', '<td>3')
+  await writeFile(b.file, JSON.stringify({ ...input, confirm: plan.confirm }))
+  const stopped = await job(b.file)
+  assert.equal(stopped.code, 'EDIT_SPLIT_STOPPED', JSON.stringify(stopped))
+  assert.equal(stopped.backup, plan.backup)
+  assert.equal(b.presses, 1)
+  assert.equal(b.posts[0].panel.thumbnail, 'first/photo')
 })
 test('words change in text only and must point at one place', () => {
   const html =

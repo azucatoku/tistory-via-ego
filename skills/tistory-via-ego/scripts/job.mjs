@@ -13,7 +13,7 @@ import { addCategory, parseCategory } from './category.mjs'
 import { failure, hash, origin, requireThat as check } from './common.mjs'
 import { compose, stable, validateDraft } from './draft.mjs'
 import { checkArticle, checkSkin } from './frontend.mjs'
-import { allowed, applyEdit, checkOptions, confirmPost, planEdit } from './publish.mjs'
+import { allowed, applyEdit, checkOptions, confirmPost, planEdit, verifyCategoryCover } from './publish.mjs'
 import * as reader from './reader.mjs'
 import { comparePages, inspect, lighthouse } from './seo.mjs'
 import { writer } from './writer.mjs'
@@ -454,6 +454,7 @@ const TASKS = {
           const plan = await planEdit(p, site, id, { replace, ...wish })
           const { title, category, tags, html, visibility, panel } = plan.original
           const shared = { title, url: site + '/' + id, changes: plan.changes }
+          if (plan.separate) shared.steps = ['본문 수정 후 확인', '썸네일만 별도 저장']
           if (plan.notes.length) shared.warnings = plan.notes
           const { date, topic, comments, thumbnail } = panel
           const copy = { site, id: String(id), title, category, tags, visibility, date, topic }
@@ -482,14 +483,32 @@ const TASKS = {
             const same = await Promise.resolve(task.newPage())
               .then((tab) => confirmPost(tab, site, id, wanted, { exact: true }))
               .catch((e) => ((reason = e.message), false))
-            if (same) return { done: '글을 수정하고 바뀐 내용을 확인했습니다', ...shared }
+            if (same) {
+              if (wish.thumbnail && visibility === 'public' && wanted.category &&
+                  wanted.category !== '카테고리' && !wanted.category.endsWith(' (비공개)')) {
+                try {
+                  shared.categoryCover = await verifyCategoryCover(await task.newPage(), site, id, wanted)
+                } catch (e) {
+                  throw failure(
+                    '편집기에 수정 내용과 썸네일이 저장됐지만 공개 카테고리에서 확인하지 못했습니다. ' +
+                      '다시 저장하지 말고 목록을 확인하세요. ' + e.message,
+                    'CATEGORY_COVER_UNVERIFIED', { backup: shared.backup },
+                  )
+                }
+              } else if (wish.thumbnail) shared.categoryCover = null
+              return { done: '글을 수정하고 바뀐 내용을 확인했습니다', ...shared }
+            }
             reason ??= '다시 연 글이 요청한 내용과 다릅니다'
           } catch (e) {
+            if (e.code === 'EDIT_SPLIT_STOPPED')
+              throw failure(e.message + ' 전체 수정을 반복하지 마세요.', e.code, { backup: shared.backup })
             if (e.code !== 'PUBLISH_UNCERTAIN') throw e
             reason = e.message
           }
           throw failure(
-            '수정 버튼을 한 번 눌렀지만 결과를 확인하지 못했습니다. 다시 실행하지 말고 글을 직접 확인하세요. 원본은 ' +
+            (plan.separate ? '본문 확인 후 썸네일을 저장했지만 최종 확인에 실패했습니다. ' :
+              '수정 버튼을 한 번 눌렀지만 결과를 확인하지 못했습니다. ') +
+              '다시 실행하지 말고 글을 직접 확인하세요. 원본은 ' +
               shared.backup +
               '에 있습니다. 원인: ' +
               reason,
