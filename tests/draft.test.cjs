@@ -1182,6 +1182,8 @@ async function liveBlog(t, settings) {
       box.append(d.createElement('textarea'))
       box.firstChild.value = editing.html
       p.html = b.spare ? b.spare(bare(editing.html)) : bare(editing.html)
+      // An empty paragraph is filled when the post is opened, though the stored one stays empty.
+      p.html = p.html.replace(/(<p\b[^>]*>)(<\/p>)/g, '$1&nbsp;$2')
       label().textContent = editing.category
       for (const tag of editing.tags) addTag(tag)
     }
@@ -1952,6 +1954,62 @@ test('words change in text only and must point at one place', () => {
     '<style>',
     'ImageSlide',
   ])
+})
+
+test('a paragraph that loses all its words goes with them', () => {
+  const cut = (html, from, more) => rewrite(html, [{ from, to: '', ...more }])
+  const intro = '<p class="x" data-ke-size="size16">인사 한 줄.</p>\n<div>\n<p>본문</p>\n</div>'
+  const gone = cut(intro, '인사 한 줄.')
+  assert.equal(gone.html, '<div>\n<p>본문</p>\n</div>')
+  assert.deepEqual(gone.changes, [
+    { before: '인사 한 줄.', after: '', note: '비게 된 문단도 함께 지웁니다' },
+  ])
+  // Words left anywhere in the paragraph keep it, and so does a photo.
+  for (const [html, left] of [
+    ['<p>하나 둘</p>', '<p> 둘</p>'],
+    ['<p>하나<br>둘</p>', '<p><br>둘</p>'],
+    ['<p>둘<br />하나</p>', '<p>둘<br /></p>'],
+    ['<p>하나[##_Image|a|_##]</p>', '<p>[##_Image|a|_##]</p>'],
+    ['<p>둘 <b>하나</b></p>', '<p>둘 </p>'],
+  ]) {
+    const { html: found, changes } = cut(html, '하나')
+    assert.equal(found, left)
+    assert.equal(changes[0].note, undefined)
+  }
+  for (const html of ['<p><b><span class="x">하나</span></b>&nbsp;</p>', '<p>하나<br></p>', '<h3>하나</h3>'])
+    assert.equal(cut('<p>앞</p>\n' + html + '\n<p>뒤</p>', '하나').html, '<p>앞</p>\n<p>뒤</p>')
+  const both = rewrite('<p>하나<br>둘</p><p>뒤</p>', [{ from: '하나', to: '' }, { from: '둘', to: '' }])
+  assert.equal(both.html, '<p>뒤</p>')
+  assert.equal(cut('<p>하나</p><p>하나</p><p>뒤</p>', '하나', { all: true }).html, '<p>뒤</p>')
+  // A link target, a list row and a cell hold the page together. So does the last paragraph.
+  for (const html of [
+    '<h3 id="a">하나</h3><p>뒤</p>',
+    '<ul><li>하나</li><li>둘</li></ul>',
+    '<table><tr><td>하나</td><td>둘</td></tr></table>',
+    '<blockquote><p>하나</p></blockquote><p>뒤</p>',
+    '<p>하나</p>',
+  ])
+    assert.throws(() => cut(html, '하나'), /직접 지우세요|모두 지워집니다/, html)
+})
+test('a whole paragraph is deleted and confirmed in one edit', async (t) => {
+  const b = await liveBlog(t, { edit: true })
+  const { job } = require(root + 'job.mjs')
+  const rest = '<div class="intro">\n<p>본문은 <b>그대로</b> 둔다.</p>\n</div>'
+  const live = {
+    id: '42', title: '물 주기', html: '<p class="scope">인사 한 줄.</p>\n' + rest,
+    category: '식물', tags: ['화분'], visibility: '공개', date: '2021-03-20 23:41',
+  }
+  b.posts.push(live)
+  const edit = async (more) => {
+    const input = { do: 'edit', site, id: 42, replace: [{ from: '인사 한 줄.', to: '' }], ...more }
+    await writeFile(b.file, JSON.stringify(input))
+    return job(b.file)
+  }
+  const plan = await edit()
+  assert.match(plan.changes[0].note, /문단도 함께/)
+  const done = await edit({ confirm: plan.confirm })
+  assert.equal(done.ok, true, JSON.stringify(done))
+  assert.deepEqual([live.html, b.presses], [rest, 1])
 })
 
 const { addCategory, timing } = require(root + 'category.mjs')

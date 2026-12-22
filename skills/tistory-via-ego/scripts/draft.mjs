@@ -465,7 +465,8 @@ export function checkPreviews(title, desktop, mobile, { images = 0, files = 0, m
 /**
  * Replace words in the HTML of a published post. Only the characters that make up those words
  * change. Every tag, attachment and oddly spelled entity around them keeps its bytes.
- * Each "from" must point at one place, unless all is true.
+ * Each "from" must point at one place, unless all is true. The exception is a paragraph left with
+ * nothing in it, which goes too.
  */
 export function rewrite(html, changes) {
   check(
@@ -493,6 +494,7 @@ export function rewrite(html, changes) {
     at.push(raw.length)
     return { shown, at }
   }
+  const emptied = []
   const done = changes.flatMap((change, i) => {
     const { from, to, all = false } = change ?? {}
     const label = i + 1 + '번째 변경: '
@@ -527,6 +529,7 @@ export function rewrite(html, changes) {
     check(places <= 50, label + places + '곳은 한 번에 바꾸기에 많습니다')
     const told = []
     for (const { part, shown, at, hits } of found) {
+      const first = told.length
       for (const { index, 0: seen } of hits) {
         const [head, tail] = [shown.slice(Math.max(0, index - 20), index), index + seen.length]
         const rest = shown.slice(tail, tail + 20)
@@ -535,10 +538,49 @@ export function rewrite(html, changes) {
       for (const { index, 0: seen } of hits.reverse())
         part.text =
           part.text.slice(0, at[index]) + entities(to) + part.text.slice(at[index + seen.length])
+      if (blank(part.text)) emptied.push({ part, label, told: told.slice(first) })
     }
     return told
   })
-  return { html: parts.map((x) => x.tag ?? x.text).join(''), changes: done }
+  for (const { part, label, told } of emptied)
+    if (dropEmpty(parts, parts.indexOf(part), label))
+      for (const x of told) x.note = '비게 된 문단도 함께 지웁니다'
+  const written = parts.map((x) => x.tag ?? x.text).join('')
+  check(!emptied.length || !blank(written), '본문이 모두 지워집니다. 고치지 않았습니다')
+  return { html: written, changes: done }
+}
+const blank = (text) => text !== undefined && !decode(text).replaceAll('\u00a0', ' ').trim()
+/**
+ * Remove the elements that lost their last words at parts[i]. The editor fills an empty paragraph
+ * with &nbsp; when it opens the post again, which shows as a blank line and no longer matches what
+ * was saved. Returns whether a paragraph went. Stops where removing more would break a link target,
+ * a list or a table.
+ */
+function dropEmpty(parts, i, label) {
+  let [l, r] = [i - 1, i + 1]
+  let paragraph = false
+  // A paragraph with only line breaks left is empty as well.
+  const br = (k) => /^<br\b/i.test(parts[k]?.tag ?? '')
+  for (;;) {
+    while (br(l) && blank(parts[l - 1]?.text)) l -= 2
+    while (br(r) && blank(parts[r + 1]?.text)) r += 2
+    const [, name, attrs] = parts[l]?.tag?.match(/^<([a-z][\w:-]*)([\s\S]*)>$/i) ?? []
+    const close = parts[r]?.tag?.match(/^<\/([a-z][\w:-]*)\s*>$/i)?.[1]
+    if (!name || name.toLowerCase() !== close?.toLowerCase()) return paragraph
+    const inline = /^(?:a|b|strong|i|em|u|s|del|ins|span|font|mark|small|code|sub|sup)$/i.test(name)
+    check(
+      (inline || /^(?:p|h[1-6])$/i.test(name)) && !/\s(?:id|name)\s*=/i.test(attrs),
+      label + '지우면 빈 <' + name.toLowerCase() + '>가 남습니다. 편집기에서 직접 지우세요',
+    )
+    for (let k = l; k <= r; k++) parts[k] = 'tag' in parts[k] ? { tag: '' } : { text: '' }
+    if (!inline) {
+      paragraph = true
+      parts[r + 1].text = parts[r + 1].text.replace(/^\r?\n/, '')
+    }
+    if (!blank(parts[l - 1].text) || !blank(parts[r + 1].text)) return paragraph
+    l -= 2
+    r += 2
+  }
 }
 // The basic editor turns <strong class="x"> and <em style="…"> into a bare <b> and <i>. Put the
 // written tags back, pairing elements by their text. Returns null when they cannot be paired.
