@@ -179,6 +179,9 @@ function page(t, store = []) {
   d.documentElement.dataset.tcRole = 'write'
   const title = d.querySelector('textarea'),
     count = d.querySelector('a.count')
+  const modeButton = d.querySelector('#editor-mode-layer-btn-open')
+  modeButton.getBoundingClientRect = () => ({ left: 100, top: 20, width: 60, height: 30 })
+  d.elementFromPoint = (x, y) => x === 130 && y === 35 ? modeButton.firstChild : null
   count.textContent = String(store.length)
   const p = {
     d,
@@ -352,6 +355,51 @@ test('changes to the reviewed body or the save button prevent clicks', async (t)
   p.html = draft.html
   p.d.querySelector('a.action').textContent = '완료'
   await assert.rejects(w.save(ticket, review))
+  assert.equal(p.saves, 0)
+})
+test('mode switch waits for the toolbar to be reachable and skips the hidden duplicate', async (t) => {
+  const { changeMode } = require(root + 'common.mjs')
+  const p = page(t)
+  const button = p.d.querySelector('#editor-mode-layer-btn-open')
+  button.before(button.cloneNode(true))
+  const hit = p.d.elementFromPoint
+  let blocked = true
+  p.d.elementFromPoint = (x, y) => {
+    if (!blocked) return hit(x, y)
+    blocked = false
+    return p.d.body
+  }
+  const clicked = []
+  p.click = async (s) => { clicked.push(s); return {} }
+  await changeMode(p, '기본모드')
+  assert.deepEqual(clicked, ['button:has(> .mce-txt) >> nth=1', 'text="기본모드"'])
+})
+test('skin number badges keep the heading, punctuation, and media order checks', async (t) => {
+  const p = page(t)
+  const heading = '<h3 id="first">01. 첫 <b>소식</b></h3>'
+  const split = '<h3 id="first"><span>01</span> <span>첫 <b>소식</b></span></h3>'
+  const body = '<p>소식입니다.</p>'
+  const video = '<iframe src="https://example.invalid/embed/abcdefghijk"></iframe>'
+  p.html = heading + body + video
+  p.rendered = split + body + video
+  p.d.querySelector('textarea').value = '소식'
+  const view = () => showPreview(p, site, '소식')
+  const ok = await view()
+  assert.equal(ok.textMatches, true)
+  assert.equal(ok.flowMatches, true)
+  for (const changed of [split.replace('01', '02'), split.replace('소식', '다른 소식'),
+    split.replace('first', 'second'), '<h3 id="first">01 첫 소식</h3>']) {
+    p.rendered = changed + body + video
+    const result = await view()
+    assert.equal(result.textMatches, false)
+    assert.equal(result.flowMatches, false)
+  }
+  p.rendered = split + body.replace('.', '') + video
+  assert.equal((await view()).textMatches, false)
+  p.rendered = split + video + body
+  const moved = await view()
+  assert.equal(moved.textMatches, true)
+  assert.equal(moved.flowMatches, false)
   assert.equal(p.saves, 0)
 })
 test('preview with a missing paragraph stops before saving', async (t) => {
@@ -731,7 +779,7 @@ function photoPage(t, { stuck = -1 } = {}) {
   })
   p.click = async (s) => {
     if (s === 'textarea.textarea_tit' || /첨부|"사진"/.test(s)) return {}
-    const mode = /^text="(HTML|기본모드)"$/.exec(s)?.[1]
+    const mode = s === 'button:has(> .mce-txt) >> nth=0' ? label.textContent : /^text="(HTML|기본모드)"$/.exec(s)?.[1]
     if (mode) {
       // The first click opens the mode list. The second one chooses.
       if (menu && mode === 'HTML') toHtml()

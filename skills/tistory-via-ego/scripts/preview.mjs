@@ -83,31 +83,10 @@ async function look(p, site, title, mobile) {
         const value = el.textContent.trim()
         return !el.closest(og) && URL.canParse(value) && linkCards.includes(new URL(value).href)
       })
-      // Compare locally in the page. Return a boolean, never the rendered article.
-      const source = document.querySelector('.cm-s-tistory-html')?.CodeMirror?.getValue()
-      const original = document.createElement('template')
-      const tokens = /\[##_[\s\S]*?_##\]/g
-      original.innerHTML = (source || '').replace(tokens, '')
-      original.content.querySelectorAll(og).forEach((el) => el.remove())
-      const normalize = (s) => s.normalize('NFC').replace(/[\s\u200b\ufeff]/g, '')
-      let rendered = root.innerText
-      if (source?.match(tokens) || linkCards.length) {
-        // Tistory generates labels, captions and file sizes for these tokens.
-        const clone = root.cloneNode(true)
-        clone
-          .querySelectorAll(
-            'script,style,noscript,template,figure.imageblock,figure.imagegridblock,figure.imageslideblock,.fileblock,figure[data-ke-type],figure.og-block',
-          )
-          .forEach((x) => x.remove())
-        rendered = clone.textContent
-      }
-      const textMatches =
-        !!source && normalize(original.content.textContent) === normalize(rendered)
       return {
         title: d.title,
         width: f.offsetWidth,
         textLength: root.innerText.length,
-        textMatches,
         linkCards,
         bareCardUrl,
         videos: root.querySelectorAll('iframe').length,
@@ -159,8 +138,10 @@ async function look(p, site, title, mobile) {
   }
   const { imageRows, ...result } = await inspectPreview()
   result.layout = await p.evaluate(measure, { target: 'preview' })
-  const wanted = await p.evaluate(outline, { html: await cm(p) })
-  const shown = await p.evaluate(outline, { target: 'preview' })
+  const html = await cm(p)
+  const wanted = await p.evaluate(outline, { html })
+  const shown = await p.evaluate(outline, { target: 'preview', html })
+  result.textMatches = shown.textMatches
   result.flow = shown.items
   result.flowMatches = wanted.comparable ? wanted.items === shown.items : result.textMatches
   result.tablesMatch = wanted.grid === shown.grid
