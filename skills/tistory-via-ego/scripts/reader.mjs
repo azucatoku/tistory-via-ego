@@ -1,4 +1,5 @@
 import { visit, route, origin, natural, requireThat, changeMode, metadata, cm } from './common.mjs'
+import { keepEmphasis } from './draft.mjs'
 import { appendFile, readFile, stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
 const paths = {
@@ -134,10 +135,19 @@ export async function post(p, site, id, source = 'public') {
   if (source === 'editor') {
     await openEditor(p, site, id)
     const meta = await metadata(p)
+    // The hidden HTML box holds the post as stored until the mode changes. The basic editor
+    // has already dropped the attributes of <strong> and <em>, and would save it that way.
+    const stored = await p.evaluate(
+      () =>
+        [...document.querySelectorAll('.ReactCodemirror > textarea')].find((x) => x.value.trim())
+          ?.value ?? '',
+    )
     await changeMode(p, 'HTML')
     const html = await cm(p)
     requireThat(html?.trim(), '빈 편집기')
-    return { ...base, ...meta, html }
+    const kept = keepEmphasis(stored, html)
+    const emphasis = kept === null ? 'lost' : kept === html ? undefined : 'kept'
+    return { ...base, ...meta, html: kept ?? html, ...(emphasis && { emphasis }) }
   }
   if (source === 'public') {
     // Keep downloaded markup inert. No scripts, embedded images or comment widgets.
