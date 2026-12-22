@@ -149,11 +149,44 @@ export function outline({ html, target, links = false }) {
     comparable = false
     return []
   }
-  let top
+  let top, textMatches
   if (target === 'preview') {
     const d = document.querySelector('iframe[srcdoc]')?.contentDocument
     top = d?.querySelector('.contents_style') || d?.querySelector('.entry-content,.article-view')
     if (!top) throw Error('스킨 본문 영역 확인 필요')
+    // Some skins split "01. Title" into two spans and omit the separator. Restore
+    // only the source prefix on a detached copy for BOTH text and media order.
+    const original = document.createElement('template')
+    const tokens = /\[##_[\s\S]*?_##\]/g
+    original.innerHTML = (html || '').replace(tokens, '')
+    original.content.querySelectorAll('figure[data-ke-type=opengraph],figure.og-block').forEach((el) => el.remove())
+    const headings = original.content.querySelectorAll('h3')
+    const copy = top.cloneNode(true)
+    const rendered = copy.querySelectorAll('h3')
+    let restored = false
+    if (headings.length === rendered.length) rendered.forEach((h, i) => {
+      const [badge, title] = h.children
+      const source = headings[i]
+      const prefix = source.textContent.match(/^\s*(\d{1,3}|[A-Z]|번외)([.．])\s+(?=\S)/u)
+      if (!prefix || source.id !== h.id || h.children.length !== 2 ||
+          !badge.matches('span') || badge.childElementCount || !title.matches('span') ||
+          normalize(badge.textContent) !== prefix[1].padStart(/^\d+$/.test(prefix[1]) ? 2 : 1, '0') ||
+          normalize(title.textContent) !== normalize(source.textContent.slice(prefix[0].length))) return
+      badge.textContent = prefix[0]
+      restored = true
+    })
+    if (restored) top = copy
+    let text = top.innerText
+    if (restored || html?.match(tokens) || top.querySelector('.og-block,[data-ke-type=opengraph]')) {
+      // Ignore generated labels and sizes only in the text check. The outline
+      // below still checks captions and the positions of the actual attachments.
+      const plain = top.cloneNode(true)
+      plain.querySelectorAll(
+        'script,style,noscript,template,figure.imageblock,figure.imagegridblock,figure.imageslideblock,.fileblock,figure[data-ke-type],figure.og-block',
+      ).forEach((el) => el.remove())
+      text = plain.textContent
+    }
+    textMatches = !!html && normalize(original.content.textContent) === normalize(text)
   } else {
     const t = document.createElement('template')
     t.innerHTML = html.replace(
@@ -191,7 +224,7 @@ export function outline({ html, target, links = false }) {
       [c.tagName, c.rowSpan, c.colSpan, c.textContent.normalize('NFC').replace(/\s+/g, ' ').trim()],
     )),
   )
-  return { items: JSON.stringify(out), comparable, grid: JSON.stringify(grid) }
+  return { items: JSON.stringify(out), comparable, grid: JSON.stringify(grid), textMatches }
 }
 
 // A fresh, empty agent tab only. Never render the original skin or run supplied scripts.

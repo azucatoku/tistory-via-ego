@@ -98,7 +98,20 @@ export async function changeMode(p, name) {
   )
   requireThat(current, '모드 버튼 확인 필요')
   if (current === name) return
-  await click(p, 'text="' + current + '"', '작성 모드 목록 열기')
+  // A large paste can leave a temporary overlay over the toolbar. The hidden
+  // editor also has the same label. Wait for a hit on the visible button.
+  const modeButton = (label) => {
+    const buttons = [...document.querySelectorAll('button:has(> .mce-txt)')]
+    return buttons.findIndex((b) => {
+      if (b.disabled || b.querySelector('.mce-txt')?.textContent.trim() !== label) return false
+      const r = b.getBoundingClientRect()
+      return r.width && r.height && b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
+    }) + 1
+  }
+  await p.waitForFunction(modeButton, current, { timeout: 10000 })
+  const index = await p.evaluate(modeButton, current)
+  requireThat(index, '편집 모드 버튼이 가려졌습니다')
+  await click(p, 'button:has(> .mce-txt) >> nth=' + (index - 1), '작성 모드 목록 열기')
   const r = await click(p, 'text="' + name + '"', '편집 모드 전환', { dialog: true })
   if (r.dialog) {
     requireThat(

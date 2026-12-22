@@ -22,6 +22,7 @@ import {
   sameTags,
   validateDraft,
   insert,
+  keepEmphasis,
   weave,
   VIDEO,
   fingerprint,
@@ -31,7 +32,7 @@ import {
 import { imageKeys, confirmImages, decorative, validateAlt, validateImageLink, setImageAlt } from './images.mjs'
 import { outline } from './layout.mjs'
 import { showPreview } from './preview.mjs'
-import { allowed, checkOptions, choose, closePanel, fillPanel, openPanel, press, readPanel } from './publish.mjs'
+import { allowed, checkOptions, choose, closePanel, fillPanel, openPanel, press, readPanel, typeHtml } from './publish.mjs'
 import { basename, isAbsolute } from 'node:path'
 import { stat } from 'node:fs/promises'
 const timeout = { timeout: 8000 }
@@ -418,6 +419,7 @@ export function writer(p, site, session = null) {
   }
   // Let the editor fetch and render each card. Never synthesize OG markup or CDN URLs.
   async function appendCards(title, links) {
+    const written = await cm(p)
     await mode(title, '기본모드')
     const cards = []
     for (const link of links) {
@@ -475,7 +477,12 @@ export function writer(p, site, session = null) {
       check(cleaned, '링크 카드 옆의 주소 줄을 확인하세요')
     }
     await mode(title, 'HTML')
-    check(active.outline && active.outline === await digest(await cm(p)), '링크 카드 추가 중 본문 변경')
+    const html = await cm(p)
+    check(active.outline && active.outline === await digest(html), '링크 카드 추가 중 본문 변경')
+    // The visit to the basic editor dropped the attributes of <strong> and <em>.
+    const kept = keepEmphasis(written, html)
+    check(kept !== null, '링크 카드를 넣는 동안 지워진 강조 서식을 되살리지 못했습니다')
+    if (kept !== html) await typeHtml(p, kept)
     active.linkCards = cards
   }
   async function localFiles(files, image = true) {
@@ -524,10 +531,7 @@ export function writer(p, site, session = null) {
     const originals = await inspect(value)
     await editing(title)
     check((await cm(p)) === old, '작업 중 본문이 변경되었습니다')
-    await click(p, '.cm-s-tistory-html', 'HTML 본문 선택')
-    await p.keyboard.press(process.platform === 'darwin' ? 'Meta+a' : 'Control+a')
-    await p.keyboard.paste(value)
-    check((await cm(p)) === value, '붙여넣기 결과 불일치')
+    await typeHtml(p, value)
     active.originals = originals
     // What was meant to be in the editor. Mode switches may change the markup, not this.
     active.outline = await digest(value)

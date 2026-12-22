@@ -22,6 +22,7 @@ const {
   validateDraft,
   insert,
   weave,
+  keepEmphasis,
   rewrite,
   editTables,
   fragile,
@@ -179,6 +180,9 @@ function page(t, store = []) {
   d.documentElement.dataset.tcRole = 'write'
   const title = d.querySelector('textarea'),
     count = d.querySelector('a.count')
+  const modeButton = d.querySelector('#editor-mode-layer-btn-open')
+  modeButton.getBoundingClientRect = () => ({ left: 100, top: 20, width: 60, height: 30 })
+  d.elementFromPoint = (x, y) => x === 130 && y === 35 ? modeButton.firstChild : null
   count.textContent = String(store.length)
   const p = {
     d,
@@ -352,6 +356,51 @@ test('changes to the reviewed body or the save button prevent clicks', async (t)
   p.html = draft.html
   p.d.querySelector('a.action').textContent = '완료'
   await assert.rejects(w.save(ticket, review))
+  assert.equal(p.saves, 0)
+})
+test('mode switch waits for the toolbar to be reachable and skips the hidden duplicate', async (t) => {
+  const { changeMode } = require(root + 'common.mjs')
+  const p = page(t)
+  const button = p.d.querySelector('#editor-mode-layer-btn-open')
+  button.before(button.cloneNode(true))
+  const hit = p.d.elementFromPoint
+  let blocked = true
+  p.d.elementFromPoint = (x, y) => {
+    if (!blocked) return hit(x, y)
+    blocked = false
+    return p.d.body
+  }
+  const clicked = []
+  p.click = async (s) => { clicked.push(s); return {} }
+  await changeMode(p, '기본모드')
+  assert.deepEqual(clicked, ['button:has(> .mce-txt) >> nth=1', 'text="기본모드"'])
+})
+test('skin number badges keep the heading, punctuation, and media order checks', async (t) => {
+  const p = page(t)
+  const heading = '<h3 id="first">01. 첫 <b>소식</b></h3>'
+  const split = '<h3 id="first"><span>01</span> <span>첫 <b>소식</b></span></h3>'
+  const body = '<p>소식입니다.</p>'
+  const video = '<iframe src="https://example.invalid/embed/abcdefghijk"></iframe>'
+  p.html = heading + body + video
+  p.rendered = split + body + video
+  p.d.querySelector('textarea').value = '소식'
+  const view = () => showPreview(p, site, '소식')
+  const ok = await view()
+  assert.equal(ok.textMatches, true)
+  assert.equal(ok.flowMatches, true)
+  for (const changed of [split.replace('01', '02'), split.replace('소식', '다른 소식'),
+    split.replace('first', 'second'), '<h3 id="first">01 첫 소식</h3>']) {
+    p.rendered = changed + body + video
+    const result = await view()
+    assert.equal(result.textMatches, false)
+    assert.equal(result.flowMatches, false)
+  }
+  p.rendered = split + body.replace('.', '') + video
+  assert.equal((await view()).textMatches, false)
+  p.rendered = split + video + body
+  const moved = await view()
+  assert.equal(moved.textMatches, true)
+  assert.equal(moved.flowMatches, false)
   assert.equal(p.saves, 0)
 })
 test('preview with a missing paragraph stops before saving', async (t) => {
@@ -692,7 +741,7 @@ function photoPage(t, { stuck = -1 } = {}) {
     return f.outerHTML
   }
   const toRich = () => {
-    rich.body.innerHTML = p.html.replace(tokens, figure('AAAAedit', true))
+    rich.body.innerHTML = bare(p.html).replace(tokens, figure('AAAAedit', true))
     loadedImages(rich)
   }
   const toHtml = () => {
@@ -731,7 +780,7 @@ function photoPage(t, { stuck = -1 } = {}) {
   })
   p.click = async (s) => {
     if (s === 'textarea.textarea_tit' || /첨부|"사진"/.test(s)) return {}
-    const mode = /^text="(HTML|기본모드)"$/.exec(s)?.[1]
+    const mode = s === 'button:has(> .mce-txt) >> nth=0' ? label.textContent : /^text="(HTML|기본모드)"$/.exec(s)?.[1]
     if (mode) {
       // The first click opens the mode list. The second one chooses.
       if (menu && mode === 'HTML') toHtml()
@@ -748,6 +797,14 @@ function photoPage(t, { stuck = -1 } = {}) {
     return r
   }
   return p
+}
+// What the basic editor does to emphasis as soon as it opens a body.
+function bare(html) {
+  return html
+    .replace(/<(?:strong|b)(?:\s[^>]*)?>/g, '<b>')
+    .replace(/<(?:em|i)(?:\s(?!data-tc)[^>]*)?>/g, '<i>')
+    .replaceAll('</strong>', '</b>')
+    .replaceAll('</em>', '</i>')
 }
 function cardPage(t, wrong = false) {
   const p = photoPage(t)
@@ -1119,7 +1176,12 @@ async function liveBlog(t, settings) {
       at('/manage/newpost/' + editing.id + '?type=post')
       d.querySelector('textarea').value = editing.title
       d.querySelector('#editor-tistory_ifr').contentDocument.body.innerHTML = 'x'
-      p.html = editing.html
+      // The hidden box keeps the stored body. Both editors, and a plain save, use the converted one.
+      const box = d.body.appendChild(d.createElement('div'))
+      box.className = 'ReactCodemirror'
+      box.append(d.createElement('textarea'))
+      box.firstChild.value = editing.html
+      p.html = b.spare ? b.spare(bare(editing.html)) : bare(editing.html)
       label().textContent = editing.category
       for (const tag of editing.tags) addTag(tag)
     }
@@ -1752,6 +1814,86 @@ test('save body first, then only the cover, and check the image on category page
   assert.equal(hidden.ok, true)
   assert.equal(hidden.categoryCover, null)
   assert.equal(b.presses, 5)
+})
+test('written emphasis survives every kind of edit', async (t) => {
+  const b = await liveBlog(t, { edit: true })
+  const { job } = require(root + 'job.mjs')
+  b.edits = []
+  const html = '<p><strong class="lead">물 주는 <em style="color:red">날</em></strong><br>5일에 한 번. <b>끝</b></p>'
+  const lossy = '<p><b>물 주는 <i>날</i></b><br>5일에 한 번. <b>끝</b></p>'
+  const live = { id: '42', title: '봄', html, category: '식물', tags: [],
+    date: '2022-02-10 09:00', visibility: '공개', panel: { comments: true, topic: '- 취미', thumbnail: 'old/one' } }
+  b.posts.push(live)
+  const edit = async (wish) => {
+    const run = async (confirm) => {
+      await writeFile(b.file, JSON.stringify({ do: 'edit', site, id: 42, ...wish, confirm }))
+      return job(b.file)
+    }
+    b.edits.length = 0
+    const plan = await run()
+    assert.equal(plan.ok, true, JSON.stringify(plan))
+    const before = b.presses
+    const done = await run(plan.confirm)
+    return { plan, done, saves: b.presses - before }
+  }
+  const words = await edit({ replace: [{ from: '5일', to: '7일' }] })
+  assert.equal(words.done.ok, true, JSON.stringify(words.done))
+  assert.equal(JSON.parse(await readFile(words.plan.backup, 'utf8')).html, html)
+  const changed = html.replace('5일', '7일')
+  assert.deepEqual([live.html, words.saves, words.plan.steps], [changed, 1, undefined])
+  // The title alone would otherwise be saved with the basic editor's own copy of the body.
+  const title = await edit({ title: '여름' })
+  assert.equal(title.done.ok, true, JSON.stringify(title.done))
+  assert.deepEqual([live.title, live.html, title.saves], ['여름', changed, 1])
+  // A cover is saved apart from the HTML, so the emphasis follows in a save of its own.
+  await writeFile(join(b.dir, 'cover.webp'), 'image')
+  const cover = await edit({ thumbnail: 'cover.webp' })
+  assert.equal(cover.done.ok, true, JSON.stringify(cover.done))
+  assert.equal(cover.plan.steps.length, 2)
+  assert.equal(cover.done.categoryCover.checked, true)
+  assert.deepEqual(b.edits.map((x) => [x.html, x.panel.thumbnail]), [
+    [lossy.replace('5일', '7일'), 'new/coverwebp'], [changed, 'new/coverwebp'],
+  ])
+  await writeFile(join(b.dir, 'next.webp'), 'another')
+  const both = await edit({ thumbnail: 'next.webp', replace: [{ from: '7일', to: '5일' }] })
+  assert.equal(both.done.ok, true, JSON.stringify(both.done))
+  assert.deepEqual(b.edits.map((x) => [x.html, x.panel.thumbnail]), [
+    [html, 'new/coverwebp'], [lossy, 'new/nextwebp'], [html, 'new/nextwebp'],
+  ])
+  assert.deepEqual([live.date, live.visibility, live.panel.topic], ['2022-02-10 09:00', '공개', '- 취미'])
+  // The blog kept the plain tags after all. Reading the post back must notice.
+  b.keep = bare
+  const lost = await edit({ title: '가을' })
+  assert.equal(lost.done.code, 'EDITED_UNVERIFIED')
+  live.html = html
+  const half = await edit({ thumbnail: 'cover.webp' })
+  assert.equal(half.done.code, 'EDITED_UNVERIFIED', JSON.stringify(half.done))
+  b.keep = undefined
+  live.html = html
+  b.spare = (s) => s.replace('물 주는', '물 주던')
+  await writeFile(b.file, JSON.stringify({ do: 'edit', site, id: 42, title: '겨울' }))
+  assert.match((await job(b.file)).message, /강조 서식.*고치지 않습니다/)
+})
+test('emphasis is put back only where its text pairs up', () => {
+  const token = '[##_Image|a|{"caption":"<b>가</b>"}_##]'
+  const written = `<p><b>가</b> <strong class="x">가</strong>${token}<em title="a>b">나&nbsp;다</em></p><script>"<b>"</script>`
+  const html = `<p>\n<b>가</b> <b>가</b>${token}<i>나 다</i></p><script>"<b>"</script>`
+  assert.equal(keepEmphasis(written, html),
+    `<p>\n<b>가</b> <strong class="x">가</strong>${token}<em title="a>b">나 다</em></p><script>"<b>"</script>`)
+  assert.equal(keepEmphasis('<p><strong>가</strong></p>', '<p><b>가</b></p>'), '<p><b>가</b></p>')
+  assert.equal(keepEmphasis(written, html.replace('<b>가</b> ', '가 ')), null)
+  assert.equal(keepEmphasis(written, html.replace('나 다', '나')), null)
+  assert.equal(keepEmphasis('<b class="x">가<i></b></i>', '<b>가</b>'), null)
+})
+test('a link card does not cost the manuscript its emphasis', async (t) => {
+  const p = cardPage(t)
+  const w = writer(p, site)
+  const lead = '<strong class="lead">한마디</strong>'
+  const ticket = await w.stage({ ...draft, html: '<p>' + lead + '</p>', linkCards: [site + '/one'] })
+  assert.ok(p.html.includes(lead), p.html)
+  assert.match(p.html, /data-ke-type="opengraph"/)
+  await w.save(ticket, await w.review(ticket))
+  assert.equal(p.saves, 1)
 })
 test('a failed table readback stops before the second save', async (t) => {
   const b = await liveBlog(t, { edit: true })

@@ -15,7 +15,7 @@ import {
   requireThat as check,
   route,
 } from './common.mjs'
-import { editTables, fragile, rewrite, safeName, sameTags, stable, tagKey, uniqueTags } from './draft.mjs'
+import { editTables, fragile, keepEmphasis, rewrite, safeName, sameTags, stable, tagKey, uniqueTags } from './draft.mjs'
 import { decode } from './html.mjs'
 import { outline } from './layout.mjs'
 import { showPreview } from './preview.mjs'
@@ -225,6 +225,8 @@ const digest = async (p, html) => {
 /** Read a post back from its edit screen and compare it with what was meant to be there. */
 async function matchingPost(p, site, id, wanted, exact) {
   const found = await post(p, site, id, 'editor')
+  // Saved from the basic editor, which dropped the emphasis. The next step puts it back.
+  if (wanted.bare) found.html = keepEmphasis(wanted.html, found.html) ?? found.html
   const same =
     found.title === wanted.title &&
     found.category === wanted.category &&
@@ -336,6 +338,10 @@ export async function planEdit(p, site, id, { replace, ...wish }) {
   )
   await checkOptions(wish)
   const original = await post(p, site, id, 'editor')
+  check(
+    original.emphasis !== 'lost',
+    '편집기가 지우는 강조 서식(strong, em의 속성)을 되살릴 수 없어 이 글을 고치지 않습니다',
+  )
   if (replace) {
     const parts = fragile(original.html)
     check(
@@ -380,19 +386,28 @@ export async function planEdit(p, site, id, { replace, ...wish }) {
     notes.push('본문에 민감한 요소가 있어 HTML을 편집하지 않습니다. 저장 후 원문과 대조합니다.')
   const { title, category, tags } = original
   const separate = !!(wish.thumbnail && (replace || wish.tables))
+  // A new cover is saved from the basic editor, away from any HTML change. See applyEdit().
+  const restore = !!(wish.thumbnail && original.emphasis)
+  const steps = [
+    ...(separate ? ['본문 수정 후 확인', '썸네일만 별도 저장'] : restore ? ['썸네일과 발행 정보 저장'] : []),
+    ...(restore ? ['썸네일 저장 때 지워진 강조 서식 되돌리기'] : []),
+  ]
   const code = hash(
     JSON.stringify([site, String(id), stable(original.html), title, category, tags, before]) +
       JSON.stringify([stable(next.html), replace ?? null, wish, picture]) +
       (separate ? 'separate-cover' : ''),
   ).slice(0, 12)
-  return { id, original, html: next.html, changes, notes, code, wish, picture, separate }
+  return { id, original, html: next.html, changes, notes, code, wish, picture, separate, restore, steps }
 }
 /**
  * Apply a planned edit. p is the tab that planEdit() left open in HTML mode. fresh is an untouched
- * one: when no words change, the body never leaves the form in which Tistory stores it.
+ * one: when no words change, the body is not retyped unless its emphasis would be lost.
  */
 export async function applyEdit(p, fresh, site, plan, replace) {
-  if (!plan.separate) return editOnce(p, fresh, site, plan, replace)
+  if (!plan.separate) {
+    const done = await editOnce(p, fresh, site, plan, replace)
+    return plan.restore ? restoreEmphasis(fresh, site, plan.id, done) : done
+  }
   // With an HTML change and a new cover in one save, the editor and og:image
   // can show the new upload while the public category still has an empty fname.
   const { thumbnail, ...wish } = plan.wish
@@ -404,36 +419,66 @@ export async function applyEdit(p, fresh, site, plan, replace) {
     verified = true
     check(hash(await readFile(thumbnail)) === plan.picture, '확인한 썸네일 파일이 바뀌었습니다')
     const cover = await editOnce(null, fresh, site, {
-      id: plan.id, original, wish: { thumbnail }, coverOnly: true,
+      id: plan.id, original, wish: { thumbnail }, samePanel: true,
     })
     cover.notes.unshift(...body.notes)
-    return cover
+    return plan.restore ? await restoreEmphasis(fresh, site, plan.id, cover) : cover
   } catch (e) {
+    if (e.code === 'EDIT_SPLIT_STOPPED') throw e
     const status = !verified ? '본문 수정 결과를 확인하지 못해 썸네일을 지정하지 않았습니다'
       : e.code === 'PUBLISH_UNCERTAIN' ? '본문은 확인했으나 썸네일 저장 결과가 불확실합니다'
       : '본문은 저장됐고 썸네일은 따로 저장하지 못했습니다'
     throw failure(status + '. ' + e.message, 'EDIT_SPLIT_STOPPED')
   }
 }
+// The cover is in place but the basic editor saved the body without its emphasis. Save it once more.
+async function restoreEmphasis(fresh, site, id, done) {
+  try {
+    const tab = await fresh()
+    const saved = await matchingPost(tab, site, id, done.wanted, true)
+    check(saved, '썸네일을 저장한 글을 확인할 수 없습니다')
+    await typeHtml(tab, saved.html)
+    const { wanted, notes } = await finishEdit(
+      tab, site, { id, original: saved, wish: {}, samePanel: true }, saved.html,
+    )
+    wanted.panel = { ...done.wanted.panel, ...wanted.panel }
+    return { wanted, notes: [...done.notes, ...notes] }
+  } catch (e) {
+    throw failure(
+      '썸네일 저장 버튼은 눌렀지만 편집기가 지운 강조 서식을 되돌렸는지 확인하지 못했습니다. ' + e.message,
+      'EDIT_SPLIT_STOPPED',
+    )
+  }
+}
 async function editOnce(p, fresh, site, plan, replace) {
   const { id, original, html, wish } = plan
   await allowed(site, 'edit')
   let tab = p
+  let typed = null
   if (replace || wish.tables) {
-    check((await cm(p)) === original.html, '편집기 내용이 읽은 글과 다릅니다')
+    check(
+      keepEmphasis(original.html, await cm(p)) === original.html,
+      '편집기 내용이 읽은 글과 다릅니다',
+    )
     await replaceWords(p, site, original.title, html, replace)
+    typed = html
   } else {
     tab = await fresh()
-    await openEditor(tab, site, id)
+    // Saving from the basic editor sends its own copy of the body, without the emphasis.
+    if (original.emphasis && !wish.thumbnail) {
+      typed = (await post(tab, site, id, 'editor')).html
+      check(canonical(typed) === canonical(original.html), '글이 그사이 바뀌었습니다. 반영하지 않았습니다')
+      await typeHtml(tab, typed)
+    } else await openEditor(tab, site, id)
   }
   try {
-    return await finishEdit(tab, site, plan, replace || wish.tables ? html : null)
+    return await finishEdit(tab, site, plan, typed)
   } catch (e) {
     if (e.code !== 'PUBLISH_UNCERTAIN') await closePanel(tab)
     throw e
   }
 }
-async function finishEdit(p, site, { id, original, wish, coverOnly }, html) {
+async function finishEdit(p, site, { id, original, wish, samePanel }, html) {
   const start = await metadata(p)
   check(
     start.title === original.title &&
@@ -451,6 +496,7 @@ async function finishEdit(p, site, { id, original, wish, coverOnly }, html) {
   await addTags(p, without(tags, original.tags))
   const wanted = { title: wish.title ?? original.title, category, tags, html: html ?? original.html }
   if (wish.tables) wanted.tableEdit = true
+  if (html === null && original.emphasis) wanted.bare = true
   const m = await metadata(p)
   check(
     m.title === wanted.title && m.category === category && sameTags(m.tags, tags),
@@ -460,14 +506,14 @@ async function finishEdit(p, site, { id, original, wish, coverOnly }, html) {
   const notes = []
   const { topic, chosen, button, date } = original.panel
   const moved = await readPanel(p)
-  if (coverOnly)
+  if (samePanel)
     check(['thumbnail', 'comments', 'topic'].every((k) => moved[k] === original.panel[k]),
       '발행 정보가 그사이 바뀌었습니다')
   const keep = wish.topic === undefined && moved.topic !== topic
   if (keep && moved.topicLocked)
     notes.push('분류를 바꾸면서 티스토리가 홈주제도 바꿨습니다: ' + topic + ' → ' + moved.topic)
   wanted.panel = {
-    ...(coverOnly ? { topic: moved.topic, comments: moved.comments } : {}),
+    ...(samePanel ? { topic: moved.topic, comments: moved.comments } : {}),
     ...(await fillPanel(p, keep && !moved.topicLocked ? { ...wish, topic } : wish)),
     chosen,
     button,
@@ -486,16 +532,19 @@ async function finishEdit(p, site, { id, original, wish, coverOnly }, html) {
   await press(p, now)
   return { wanted, notes }
 }
+export async function typeHtml(p, html) {
+  await click(p, '.cm-s-tistory-html', 'HTML 본문 선택')
+  await p.keyboard.press(process.platform === 'darwin' ? 'Meta+a' : 'Control+a')
+  await p.keyboard.paste(html)
+  check((await cm(p)) === html, '붙여넣기 결과 불일치')
+}
 async function replaceWords(p, site, title, html, replace) {
   const views = async () => [
     await showPreview(p, site, title),
     await showPreview(p, site, title, { mobile: true }),
   ]
   const before = replace ? await views() : null
-  await click(p, '.cm-s-tistory-html', 'HTML 본문 선택')
-  await p.keyboard.press(process.platform === 'darwin' ? 'Meta+a' : 'Control+a')
-  await p.keyboard.paste(html)
-  check((await cm(p)) === html, '붙여넣기 결과 불일치')
+  await typeHtml(p, html)
   const after = await views()
   if (!replace) {
     for (const v of after) {

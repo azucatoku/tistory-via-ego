@@ -540,6 +540,48 @@ export function rewrite(html, changes) {
   })
   return { html: parts.map((x) => x.tag ?? x.text).join(''), changes: done }
 }
+// The basic editor turns <strong class="x"> and <em style="…"> into a bare <b> and <i>. Put the
+// written tags back, pairing elements by their text. Returns null when they cannot be paired.
+export function keepEmphasis(written, html) {
+  const read = (source) => {
+    const found = []
+    const open = []
+    let text = ''
+    let at = 0
+    const markup = /\[##_[\s\S]*?_##\]|<!--[\s\S]*?-->|<(script|style|textarea)\b[\s\S]*?<\/\1\s*>|<(\/?)([a-z][\w:-]*)((?:"[^"]*"|'[^']*'|[^'">])*)>/gi
+    for (const m of source.matchAll(markup)) {
+      text += source.slice(at, m.index)
+      at = m.index + m[0].length
+      const kind = { b: 'b', strong: 'b', i: 'i', em: 'i' }[m[3]?.toLowerCase()]
+      if (!kind) continue
+      const tag = { index: m.index, raw: m[0] }
+      if (!m[2]) {
+        const styled = /\S/.test(m[4])
+        open.push({ kind, styled, start: tag, from: text.length })
+        found.push(open.at(-1))
+      } else if (open.at(-1)?.kind === kind) {
+        const el = open.pop()
+        el.end = tag
+        el.key = kind + decode(text.slice(el.from)).replace(/[\s\u200b\ufeff]/g, '')
+      } else return null
+    }
+    return open.length ? null : found
+  }
+  if (!/<(?:b|strong|i|em)\s+[^\s>]/i.test(written)) return html
+  const [before, after] = [read(written), read(html)]
+  if (!before || !after) return null
+  const edits = []
+  for (const key of new Set(before.filter((x) => x.styled).map((x) => x.key))) {
+    const [from, to] = [before, after].map((all) => all.filter((x) => x.key === key))
+    if (from.length !== to.length) return null
+    from.forEach((x, i) => {
+      if (x.styled) edits.push([to[i].start, x.start.raw], [to[i].end, x.end.raw])
+    })
+  }
+  return edits
+    .sort(([a], [b]) => b.index - a.index)
+    .reduce((s, [tag, raw]) => s.slice(0, tag.index) + raw + s.slice(tag.index + tag.raw.length), html)
+}
 // Elements whose contents the editor may rearrange when it switches to HTML. Their loss would
 // not show in a comparison of the text.
 export function fragile(html) {
