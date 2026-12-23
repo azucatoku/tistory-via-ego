@@ -696,6 +696,17 @@ test('uploaded photos move to their own slots or nothing is written', () => {
     [...order].sort((a, b) => a - b),
   )
   assert.ok(order.every((n) => n !== -1) && !value.includes('data-tc-photo'))
+  // Tistory returns typographic characters as named entities.
+  const quoted = [photo('c.png', '“응? 뭐라고?”라고 되묻는 장면…', { caption: '‘하나’ × “둘”' })]
+  const page = compose({ title: '글', blocks: [{ image: quoted[0] }] }).html
+  const stored = (alt) =>
+    '<p>' +
+    token('c/3', 'c.png', { alt, caption: '&lsquo;하나&rsquo; &times; &ldquo;둘&rdquo;' }) +
+    '</p>'
+  const kept = stored('&ldquo;응? 뭐라고?&rdquo;라고 되묻는 장면&hellip;')
+  assert.ok(weave(kept, page, quoted).includes(kept.slice(3, -4)))
+  const wrong = stored('&ldquo;응? 뭐라고?&ldquo;라고 되묻는 장면&hellip;')
+  assert.throws(() => weave(wrong, page, quoted), /1번째 사진/)
   for (const [old, list] of [
     ['<p>' + one + '</p>', photos],
     ['<p>기존 글' + one + two + '</p>', photos],
