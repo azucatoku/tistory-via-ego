@@ -130,6 +130,12 @@ export async function changeMode(p, name) {
   // up to three times. A dialog is never pressed past.
   for (let left = 2; ; left--) {
     await p.waitForFunction(modeButton, current, { timeout: 10000 })
+    // After a long paste the editor sits at the end of the text. The toolbar is still drawn at the
+    // top, but it belongs to the part scrolled away, so the press is refused. Go back to the top.
+    await p.evaluate(() => {
+      for (const b of document.querySelectorAll('button:has(> .mce-txt)'))
+        for (let el = b.offsetWidth ? b : null; el; el = el.parentElement) if (el.scrollTop) el.scrollTop = 0
+    })
     const index = await p.evaluate(modeButton, current)
     try {
       requireThat(index, '편집 모드 버튼이 가려졌습니다')
@@ -147,7 +153,7 @@ export async function changeMode(p, name) {
       const { body } = document.querySelector('#editor-tistory_ifr')?.contentDocument ?? {}
       for (const el of body?.children ?? []) el.heldBefore = true
     })
-  const r = await click(p, 'text="' + name + '"', '편집 모드 전환', { dialog: true })
+  const r = await click(p, '.mce-text:text-is("' + name + '")', '편집 모드 전환', { dialog: true })
   if (r.dialog) {
     requireThat(
       r.dialog.type === 'confirm' && r.dialog.message.startsWith('작성 모드를 변경'),

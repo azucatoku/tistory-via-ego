@@ -245,14 +245,14 @@ function page(t, store = []) {
         doc.title = title.value
         doc.body.innerHTML = '<div class="contents_style">' + (p.rendered ?? p.html) + '</div>'
         Object.defineProperty(doc, 'readyState', { value: 'complete' })
-      } else if (s === 'text="아이폰 X"') {
+      } else if (s === '.mce-text:text-is("아이폰 X")') {
         // The real editor draws the page again here, so marks left on the old one are gone.
         const frame = d.querySelector('[srcdoc]')
         frame.dataset.width = 375
         const { dataset } = frame.contentDocument.documentElement
         for (const k of Object.keys(dataset)) delete dataset[k]
       }
-      else if (s === 'loc=role:button[name="닫기"]') d.querySelector('[srcdoc]').remove()
+      else if (s === '#preview-close-btn') d.querySelector('[srcdoc]').remove()
       else if (s === 'a.action:text-is("임시저장")') {
         p.saves++
         if (p.uncertain) throw Error('uncertain')
@@ -260,7 +260,7 @@ function page(t, store = []) {
         count.textContent = String(store.length)
       } else
         assert.ok(
-          ['.cm-s-tistory-html', 'loc=role:button[name="Mobile"]'].includes(s),
+          ['.cm-s-tistory-html', '.preview_setting .ico_mobile'].includes(s),
           'unexpected click ' + s,
         )
       return {}
@@ -373,7 +373,22 @@ test('mode switch waits for the toolbar to be reachable and skips the hidden dup
   const clicked = []
   p.click = async (s) => { clicked.push(s); return {} }
   await changeMode(p, '기본모드')
-  assert.deepEqual(clicked, ['button:has(> .mce-txt) >> nth=1', 'text="기본모드"'])
+  assert.deepEqual(clicked, ['button:has(> .mce-txt) >> nth=1', '.mce-text:text-is("기본모드")'])
+})
+test('a long paste that scrolled the toolbar away is scrolled back before the press', async (t) => {
+  const { changeMode } = require(root + 'common.mjs')
+  const p = page(t)
+  const button = p.d.querySelector('#editor-mode-layer-btn-open')
+  const scroller = p.d.createElement('main')
+  button.replaceWith(scroller)
+  scroller.append(button)
+  scroller.scrollTop = 18106
+  p.click = async (s) => {
+    if (s.startsWith('button') && scroller.scrollTop) throw Error('element is not visible in the viewport')
+    return {}
+  }
+  await changeMode(p, '기본모드')
+  assert.equal(scroller.scrollTop, 0)
 })
 test('basic mode waits until the editor has replaced the body it held before', async (t) => {
   const { changeMode } = require(root + 'common.mjs')
@@ -383,7 +398,7 @@ test('basic mode waits until the editor has replaced the body it held before', a
   const old = body.firstElementChild
   p.click = async (s) => {
     // The new body reads the same, so only the elements tell that it has arrived.
-    if (s === 'text="기본모드"') setTimeout(() => (body.innerHTML = '<p>같은 글</p>'), 60)
+    if (s === '.mce-text:text-is("기본모드")') setTimeout(() => (body.innerHTML = '<p>같은 글</p>'), 60)
     return {}
   }
   await changeMode(p, '기본모드')
@@ -883,7 +898,7 @@ function photoPage(t, { stuck = -1 } = {}) {
   })
   p.click = async (s) => {
     if (s === 'textarea.textarea_tit' || /첨부"\] >> nth=1$|"사진"/.test(s)) return {}
-    const mode = s === 'button:has(> .mce-txt) >> nth=0' ? label.textContent : /^text="(HTML|기본모드)"$/.exec(s)?.[1]
+    const mode = s === 'button:has(> .mce-txt) >> nth=0' ? label.textContent : /^\.mce-text:text-is\("(HTML|기본모드)"\)$/.exec(s)?.[1]
     if (mode) {
       // The first click opens the mode list. The second one chooses.
       if (menu && mode === 'HTML') toHtml()
@@ -1675,7 +1690,7 @@ test('a preview that is drawn twice is read after it settles', async (t) => {
   let redrawn = 0
   p.click = async (s) => {
     const r = await click(s)
-    if (s !== '#preview-btn' && s !== 'text="아이폰 X"') return r
+    if (s !== '#preview-btn' && s !== '.mce-text:text-is("아이폰 X")') return r
     const { body, documentElement } = p.d.querySelector('[srcdoc]').contentDocument
     const full = body.innerHTML
     setTimeout(() => {
@@ -1698,7 +1713,7 @@ test('a mobile page that arrives late is the one that is read', async (t) => {
     const frame = p.d.querySelector('[srcdoc]')?.contentDocument
     const marks = { ...frame?.documentElement.dataset }
     const r = await click(s)
-    if (s !== 'text="아이폰 X"') return r
+    if (s !== '.mce-text:text-is("아이폰 X")') return r
     Object.assign(frame.documentElement.dataset, marks)
     setTimeout(() => {
       for (const k of Object.keys(marks)) delete frame.documentElement.dataset[k]
