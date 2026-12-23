@@ -403,6 +403,29 @@ test('skin number badges keep the heading, punctuation, and media order checks',
   assert.equal(moved.flowMatches, false)
   assert.equal(p.saves, 0)
 })
+test('skin number badges accept heading ids the skin adds but not ids it changes', async (t) => {
+  const p = page(t)
+  const body = '<p>소식입니다.</p>'
+  p.d.querySelector('textarea').value = '소식'
+  const view = async (html, rendered) => {
+    p.html = html
+    p.rendered = rendered
+    const { textMatches, flowMatches } = await showPreview(p, site, '소식')
+    return [textMatches, flowMatches]
+  }
+  const plain = '<h3>01. 첫 소식</h3>' + body + '<h3>02. 둘째 소식</h3>' + body
+  const split = '<h3 id="toc-1"><span>01</span> <span>첫 소식</span></h3>' + body +
+    '<h3 id="toc-2"><span>02</span> <span>둘째 소식</span></h3>' + body
+  assert.deepEqual(await view(plain, split), [true, true])
+  assert.deepEqual(await view(plain.replaceAll('<h3>', '<h3 id="">'), split), [true, true])
+  for (const changed of [split.replace('둘째', '셋째'), split.replace('>02<', '>03<')])
+    assert.deepEqual(await view(plain, changed), [false, false])
+  const kept = plain.replace('<h3>', '<h3 id="first">')
+  assert.deepEqual(await view(kept, split.replace('toc-1', 'first')), [true, true])
+  assert.deepEqual(await view(kept, split), [false, false])
+  assert.deepEqual(await view(kept, split.replace(' id="toc-1"', '')), [false, false])
+  assert.equal(p.saves, 0)
+})
 test('preview with a missing paragraph stops before saving', async (t) => {
   const p = page(t),
     w = writer(p, site)
