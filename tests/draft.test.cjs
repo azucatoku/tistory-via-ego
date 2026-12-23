@@ -1914,6 +1914,13 @@ test('a new body that previews wrongly or is stored differently is never saved a
   assert.match((await run(confirm)).message, /미리보기 본문 불일치/)
   assert.deepEqual([live.html, b.presses], ['<p>예전 글</p>', 0])
   task.newPage = newPage
+  // The first press gets no answer. The cover was never tried, and the message must not say it was.
+  b.dropped = true
+  const unsure = await run(confirm)
+  assert.equal(unsure.code, 'EDITED_UNVERIFIED', JSON.stringify(unsure))
+  assert.match(unsure.message, /^본문 저장 버튼을 한 번 눌렀지만.*썸네일은 저장하지 않았습니다.*다시 실행하지 말고/)
+  assert.deepEqual([live.html, b.presses, live.panel.thumbnail], ['<p>예전 글</p>', 1, 'old/one'])
+  Object.assign(b, { dropped: false, autosave: null, presses: 0 })
   b.keep = (s) => s.replace('둘째 줄', '둘째')
   const stopped = await run(confirm)
   assert.equal(stopped.code, 'EDIT_SPLIT_STOPPED', JSON.stringify(stopped))

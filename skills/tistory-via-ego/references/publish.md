@@ -99,7 +99,7 @@
 | `CONFIRM_AGAIN` | 확인받은 뒤 글이나 바꿀 내용이 달라졌다. `confirm`을 빼고 1번부터 다시 한다. |
 | `EDIT_SPLIT_STOPPED` | 나눠 저장하다가 멈췄다. 메시지에 나온 마지막 확인 단계와 백업 위치를 알린다. 전체 작업을 반복하지 않는다. |
 | `CATEGORY_COVER_UNVERIFIED` | 편집기 저장은 확인했지만 공개 목록 사진은 확인하지 못했다. 저장을 반복하지 않고 해당 글의 카테고리 화면을 확인한다. |
-| `PUBLISH_UNCERTAIN`, `EDITED_UNVERIFIED` | **다시 실행하지 않는다.** 글을 직접 확인해 달라고 하고 백업 위치를 알린다. |
+| `PUBLISH_UNCERTAIN`, `EDITED_UNVERIFIED` | **다시 실행하지 않는다.** 메시지에 나온 멈춘 단계와 백업 위치를 알리고 글을 직접 확인해 달라고 한다. |
 
 ### 표 수정
 
