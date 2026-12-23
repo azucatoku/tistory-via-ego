@@ -484,6 +484,7 @@ const TASKS = {
               'CONFIRM_AGAIN',
             )
           let reason
+          let first
           try {
             const { wanted, notes } = await applyEdit(p, () => task.newPage(), site, plan, replace)
             shared.warnings = notes.length ? notes : undefined
@@ -512,9 +513,12 @@ const TASKS = {
               throw failure(e.message + ' 전체 수정을 반복하지 마세요.', e.code, { backup: shared.backup })
             if (e.code !== 'PUBLISH_UNCERTAIN') throw e
             reason = e.message
+            // Past the body, applyEdit() reports its own code. So the first press is the one in doubt.
+            first = plan.separate
           }
           throw failure(
-            (plan.separate ? '본문 확인 후 썸네일을 저장했지만 최종 확인에 실패했습니다. ' :
+            (first ? '본문 저장 버튼을 한 번 눌렀지만 저장됐는지 확인하지 못했습니다. 썸네일은 저장하지 않았습니다. ' :
+              plan.separate ? '본문 확인 후 썸네일을 저장했지만 최종 확인에 실패했습니다. ' :
               '수정 버튼을 한 번 눌렀지만 결과를 확인하지 못했습니다. ') +
               '다시 실행하지 말고 글을 직접 확인하세요. 원본은 ' +
               shared.backup +
