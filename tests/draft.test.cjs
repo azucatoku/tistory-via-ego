@@ -154,7 +154,7 @@ test('incomplete, overloaded, or missing mobile media prevents saving', () => {
 function page(t, store = []) {
   const url = site + '/manage/newpost/?type=post'
   const dom = new JSDOM(
-    '<textarea class="textarea_tit"></textarea><div id="category-btn"><span class="mce-txt">카테고리</span></div><button id="editor-mode-layer-btn-open"><span class="mce-txt">HTML</span></button><iframe id="editor-tistory_ifr"></iframe><div class="cm-s-tistory-html CodeMirror"></div><a class="action" href="#">임시저장</a><a class="count"></a>\n0개의 파일을 업로드 중입니다.',
+    '<textarea class="textarea_tit"></textarea><div id="category-btn"><span class="mce-txt">카테고리</span></div><button id="editor-mode-layer-btn-open"><span class="mce-txt">HTML</span></button><div role="button" aria-label="첨부" data-width="0"></div><div role="button" aria-label="첨부"></div><iframe id="editor-tistory_ifr"></iframe><div class="cm-s-tistory-html CodeMirror"></div><a class="action" href="#">임시저장</a><a class="count"></a>\n0개의 파일을 업로드 중입니다.',
     { url, runScripts: 'outside-only' },
   )
   const w = dom.window,
@@ -374,6 +374,47 @@ test('mode switch waits for the toolbar to be reachable and skips the hidden dup
   p.click = async (s) => { clicked.push(s); return {} }
   await changeMode(p, '기본모드')
   assert.deepEqual(clicked, ['button:has(> .mce-txt) >> nth=1', 'text="기본모드"'])
+})
+test('basic mode waits until the editor has replaced the body it held before', async (t) => {
+  const { changeMode } = require(root + 'common.mjs')
+  const p = page(t)
+  const { body } = p.d.querySelector('#editor-tistory_ifr').contentDocument
+  body.innerHTML = '<p>같은 글</p>'
+  const old = body.firstElementChild
+  p.click = async (s) => {
+    // The new body reads the same, so only the elements tell that it has arrived.
+    if (s === 'text="기본모드"') setTimeout(() => (body.innerHTML = '<p>같은 글</p>'), 60)
+    return {}
+  }
+  await changeMode(p, '기본모드')
+  assert.notEqual(body.firstElementChild, old)
+})
+test('a press the toolbar missed is made again before the mode changes', async (t) => {
+  const { changeMode } = require(root + 'common.mjs')
+  const p = page(t)
+  let missed = 0
+  p.click = async (s) => {
+    if (s.startsWith('button') && !missed++) throw Error('element is not visible in the viewport')
+    return {}
+  }
+  await changeMode(p, '기본모드')
+  assert.equal(missed, 2)
+})
+test('a settings panel that ignored the first cancel is cancelled again', async (t) => {
+  const { shutPanel } = require(root + 'publish.mjs')
+  const p = page(t)
+  const panel = p.d.body.appendChild(p.d.createElement('div'))
+  panel.innerHTML = '<button id="unpublish-btn"></button><button id="publish-btn"></button>'
+  Object.defineProperty(panel.lastElementChild, 'offsetWidth', { value: 88 })
+  p.waitForFunction = async (fn, arg) => assert.ok(await p.evaluate(fn, arg))
+  const clicked = []
+  p.click = async (s) => {
+    clicked.push(s)
+    if (clicked.length === 2) panel.remove()
+    return {}
+  }
+  await shutPanel(p)
+  assert.deepEqual(clicked, ['#unpublish-btn', '#unpublish-btn'])
 })
 test('skin number badges keep the heading, punctuation, and media order checks', async (t) => {
   const p = page(t)
@@ -813,7 +854,7 @@ function photoPage(t, { stuck = -1 } = {}) {
     },
   })
   p.click = async (s) => {
-    if (s === 'textarea.textarea_tit' || /첨부|"사진"/.test(s)) return {}
+    if (s === 'textarea.textarea_tit' || /첨부"\] >> nth=1$|"사진"/.test(s)) return {}
     const mode = s === 'button:has(> .mce-txt) >> nth=0' ? label.textContent : /^text="(HTML|기본모드)"$/.exec(s)?.[1]
     if (mode) {
       // The first click opens the mode list. The second one chooses.
@@ -881,6 +922,52 @@ test('Enter creates native footer cards and only their URL lines are removed', a
   p.tamper = null
   await w.save(ticket, review)
   assert.equal(p.saves, 1)
+})
+test('a card is still made when the editor drops the caret right after the paste', async (t) => {
+  const p = cardPage(t)
+  const d = p.d.querySelector('iframe').contentDocument
+  const { paste, press } = p.keyboard
+  p.keyboard.paste = async (value) => {
+    await paste(value)
+    if (value.startsWith('https://')) d.getSelection().removeAllRanges()
+  }
+  p.keyboard.press = async (key) => {
+    if (key === 'Enter') assert.ok(d.body.lastElementChild.contains(d.getSelection().focusNode))
+    return press(key)
+  }
+  const linkCards = [site + '/one', site + '/two']
+  await writer(p, site).stage(compose({ title: draft.title, blocks: ['원문'], linkCards }))
+  assert.equal((p.html.match(/data-ke-type="opengraph"/g) ?? []).length, 2)
+})
+test('a preview drawn again while it is read is read from the start', async (t) => {
+  const p = page(t)
+  const w = writer(p, site)
+  const ticket = await w.stage(draft)
+  const { evaluate } = p
+  let reads = 0
+  p.evaluate = async (fn, arg) => {
+    if (String(fn).includes('bareCardUrl') && !reads++) {
+      const { body } = p.d.querySelector('[srcdoc]').contentDocument
+      const full = body.innerHTML
+      body.innerHTML = ''
+      setTimeout(() => (body.innerHTML = full), 50)
+    }
+    return evaluate(fn, arg)
+  }
+  const review = await w.review(ticket)
+  assert.ok(review.desktop.flowMatches && reads > 2)
+})
+test('a button that could not be looked up is asked for once more', async () => {
+  const { click } = require(root + 'common.mjs')
+  let asked = 0
+  const hung = 'CDP request timed out: Accessibility.getFullAXTree'
+  await click({ click: async () => { if (!asked++) throw Error(hung) } }, 'loc=role:button', '열기')
+  assert.equal(asked, 2)
+  await assert.rejects(click({ click: async () => { asked++; throw Error('다른 오류') } }, 'loc=role:button', '열기'), /다른 오류/)
+  assert.equal(asked, 3)
+  // Buttons that save are never pressed twice.
+  await assert.rejects(click({ click: async () => { asked++; throw Error(hung) } }, '#publish-btn', '발행'))
+  assert.equal(asked, 4)
 })
 test('bad links, failed cards and unexpected background styles cannot reach save', async (t) => {
   for (const linkCards of [site, [site, site + '/'], ['javascript:void(0)'], ['file:///example']])
