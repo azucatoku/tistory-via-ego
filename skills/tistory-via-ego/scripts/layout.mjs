@@ -156,6 +156,7 @@ export function outline({ html, target, links = false }) {
     if (!top) throw Error('스킨 본문 영역 확인 필요')
     // Some skins split "01. Title" into two spans and omit the separator. Restore
     // only the source prefix on a detached copy for BOTH text and media order.
+    // Skins also give headings without an id one of their own, such as toc-1.
     const original = document.createElement('template')
     const tokens = /\[##_[\s\S]*?_##\]/g
     original.innerHTML = (html || '').replace(tokens, '')
@@ -168,7 +169,7 @@ export function outline({ html, target, links = false }) {
       const [badge, title] = h.children
       const source = headings[i]
       const prefix = source.textContent.match(/^\s*(\d{1,3}|[A-Z]|번외)([.．])\s+(?=\S)/u)
-      if (!prefix || source.id !== h.id || h.children.length !== 2 ||
+      if (!prefix || (source.id && source.id !== h.id) || h.children.length !== 2 ||
           !badge.matches('span') || badge.childElementCount || !title.matches('span') ||
           normalize(badge.textContent) !== prefix[1].padStart(/^\d+$/.test(prefix[1]) ? 2 : 1, '0') ||
           normalize(title.textContent) !== normalize(source.textContent.slice(prefix[0].length))) return
