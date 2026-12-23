@@ -358,7 +358,7 @@ export function weave(old, html, photos) {
     } catch {
       throw Error('사진 표기 형식이 바뀌었습니다. 배치를 중단합니다')
     }
-    const name = unescapeEntities(String(meta.filename ?? '')).normalize('NFC')
+    const name = decode(String(meta.filename ?? '')).normalize('NFC')
     check(name && !byName.has(name), '올린 사진의 파일 이름을 구분할 수 없습니다')
     byName.set(name, { token, meta })
   }
@@ -366,8 +366,9 @@ export function weave(old, html, photos) {
     const hit = byName.get(photoName(file))
     check(
       hit &&
-        (hit.meta.alt ?? '') === alt &&
-        unescapeEntities(hit.meta.caption ?? '') === (caption ?? ''),
+        // Tistory stores curly quotes and similar characters as entities such as &ldquo;.
+        decode(hit.meta.alt ?? '') === alt &&
+        decode(hit.meta.caption ?? '') === (caption ?? ''),
       i + 1 + '번째 사진의 파일·대체텍스트·캡션이 원고와 다릅니다',
     )
     return hit.token
@@ -376,13 +377,6 @@ export function weave(old, html, photos) {
     .replace(SLOT, (_, n) => '<p>' + ordered[n - 1] + '</p>')
     .replace(/\r\n?/g, '\n')
 }
-const unescapeEntities = (s) =>
-  s
-    .replaceAll('&lt;', '<')
-    .replaceAll('&gt;', '>')
-    .replaceAll('&quot;', '"')
-    .replaceAll('&#39;', "'")
-    .replaceAll('&amp;', '&')
 
 // Exclude only volatile CDN authentication fields from the second digest.
 function unsigned(paths) {
