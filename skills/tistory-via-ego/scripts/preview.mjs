@@ -49,6 +49,8 @@ async function look(p, site, title, mobile) {
       { title, narrow },
       { timeout: 16000 },
     )
+  // Find these buttons by their own id or class. Looking by words or role goes through the whole
+  // preview, and a very long post with ads in it breaks that search.
   await click(p, '#preview-btn', '스킨 미리보기')
   await drawn(false)
   if (mobile) {
@@ -59,8 +61,8 @@ async function look(p, site, title, mobile) {
         return d?.dataset.tcDesktop === '1'
       }, set)
     await desktop(true)
-    await click(p, 'loc=role:button[name="Mobile"]', '모바일 화면 선택')
-    await click(p, 'text="아이폰 X"', '모바일 크기 확인')
+    await click(p, '.preview_setting .ico_mobile', '모바일 화면 선택')
+    await click(p, '.mce-text:text-is("아이폰 X")', '모바일 크기 확인')
     // Give the desktop page time to go. Sometimes it stays and only gets narrower, which reads the same.
     for (const end = Date.now() + 2500; (await desktop(false)) && Date.now() < end; )
       await new Promise((r) => setTimeout(r, 50))
@@ -154,7 +156,7 @@ async function look(p, site, title, mobile) {
     await drawn(!!mobile)
     return read()
   })
-  await click(p, 'loc=role:button[name="닫기"]', '미리보기 닫기')
+  await click(p, '#preview-close-btn', '미리보기 닫기')
   await p.waitForFunction(() => !document.querySelector('iframe[srcdoc]'), undefined, timeout)
   result.media = imageKeys(site, imageRows)
   return result
