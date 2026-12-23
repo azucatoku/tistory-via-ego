@@ -12,8 +12,8 @@ export async function showPreview(p, site, title, { mobile = false } = {}) {
   return first.unloaded || first.overflow ? look(p, site, title, mobile) : first
 }
 async function look(p, site, title, mobile) {
-  // The title arrives before the article does. The page may also be drawn a second time, and
-  // always is after switching to mobile. Read it once the same page has stayed for a moment.
+  // The title arrives before the article does. The page may also be drawn a second time,
+  // often after switching to mobile. Read it once the same page has stayed for a moment.
   const drawn = async (narrow) => {
     for (let attempt = 0; attempt < 6; attempt++) {
       await appeared(narrow)
@@ -61,7 +61,7 @@ async function look(p, site, title, mobile) {
     await desktop(true)
     await click(p, 'loc=role:button[name="Mobile"]', '모바일 화면 선택')
     await click(p, 'text="아이폰 X"', '모바일 크기 확인')
-    // Wait for the desktop page to go. It has always gone, but a page that stays is readable too.
+    // Give the desktop page time to go. Sometimes it stays and only gets narrower, which reads the same.
     for (const end = Date.now() + 2500; (await desktop(false)) && Date.now() < end; )
       await new Promise((r) => setTimeout(r, 50))
     await drawn(true)
@@ -150,7 +150,7 @@ async function look(p, site, title, mobile) {
   }
   // The page can still be drawn once more while it is read. Then nothing of it is kept.
   const { imageRows, result } = await read().catch(async (e) => {
-    if (!/스킨 본문 영역 확인 필요/.test(e.message)) throw e
+    if (!/본문 영역 확인 필요/.test(e.message)) throw e
     await drawn(!!mobile)
     return read()
   })

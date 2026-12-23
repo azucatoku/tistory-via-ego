@@ -170,7 +170,7 @@ export async function choose(p, visibility) {
 }
 // Leave nothing half done on the screen. A panel set to public is one stray click from public.
 export const closePanel = (p) => shutPanel(p).catch(() => {})
-// Cancelling twice is harmless. The panel fades out for about a quarter of a second and counts
+// Cancelling again is harmless, so it is tried up to three times. The panel fades out for about a quarter of a second and counts
 // as an open window until then.
 export async function shutPanel(p) {
   const shut = () => !document.querySelector('#publish-btn')?.offsetWidth
