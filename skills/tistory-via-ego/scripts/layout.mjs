@@ -71,7 +71,9 @@ export function measure({ target = 'article' } = {}) {
     if (!el.getClientRects().length) continue
     const c = style(el)
     if (c.visibility !== 'visible') continue
+    // A link card shortens a long title with an ellipsis on purpose.
     if (
+      !el.closest('.og-block,[data-ke-type=opengraph]') &&
       el.clientWidth > 0 &&
       el.scrollWidth > el.clientWidth + 2 &&
       ['hidden', 'clip'].includes(c.overflowX)

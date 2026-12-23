@@ -20,6 +20,7 @@ import { decode } from './html.mjs'
 import { outline } from './layout.mjs'
 import { showPreview } from './preview.mjs'
 import { openEditor, post } from './reader.mjs'
+import { writer } from './writer.mjs'
 
 const NAME = '.tistory-via-ego.json'
 const SWITCH = { publish: '발행', edit: '기존 글 수정' }
@@ -233,6 +234,9 @@ async function matchingPost(p, site, id, wanted, exact) {
     sameTags(found.tags, wanted.tags) &&
     (wanted.tableEdit
       ? await p.evaluate(sameTableDocument, [found.html, wanted.html])
+      : wanted.newBody
+      ? canonical(found.html) === canonical(wanted.html) ||
+        (await p.evaluate(sameTableDocument, [stable(found.html), stable(wanted.html)]))
       : exact
       ? canonical(found.html) === canonical(wanted.html)
       : (await digest(p, found.html)) === (await digest(p, wanted.html)))
@@ -318,14 +322,28 @@ async function peek(p) {
   const { chosen, button, date = null } = await panel(p)
   const shown = { ...(await readPanel(p)), chosen, button, date }
   await click(p, '#unpublish-btn', '발행 정보 닫기')
+  // The panel fades out for about a quarter of a second and counts as an open window until then.
+  await p.waitForFunction(() => !document.querySelector('#publish-btn')?.offsetWidth, undefined, { timeout: 8000 })
   return shown
 }
 
 const INFO = { title: '제목', category: '분류', tags: '태그' }
 const PANEL = { thumbnail: '썸네일', topic: '홈주제', comments: '댓글 허용' }
 /** Load a published post and work out the change. Nothing is typed. */
-export async function planEdit(p, site, id, { replace, ...wish }) {
-  check(replace || Object.values(wish).some((x) => x !== undefined), '바꿀 내용을 적으세요')
+// What a reader would count in a body: letters, photos and link cards.
+function sizeOf(html, photos, cards) {
+  const card = /<figure\b[^>]*data-ke-type="opengraph"[\s\S]*?<\/figure>/gi
+  const words = decode(html.replace(card, '').replace(/\[##_[\s\S]*?_##\]/g, '').replace(/<[^>]*>/g, ''))
+  return (
+    '글 ' + [...words.replace(/\s/g, '')].length + '자, 사진 ' +
+    (photos ?? [...html.matchAll(/\[##_Image\w*\|[^{]*/g)].reduce((n, [x]) => n + (x.match(/kage@/g)?.length || 1), 0)) +
+    '장, 링크 카드 ' + (cards ?? (html.match(card) || []).length) + '개'
+  )
+}
+const STYLED = /<(?:b|strong|i|em)\s+[^\s>]/i
+export async function planEdit(p, site, id, { replace, body, ...wish }) {
+  check(!body || (!replace && wish.tables === undefined), 'body는 replace나 tables와 함께 쓰지 않습니다')
+  check(replace || body || Object.values(wish).some((x) => x !== undefined), '바꿀 내용을 적으세요')
   check(wish.title === undefined || safeName(wish.title), 'title은 한 줄로 쓰세요')
   check(wish.category === undefined || safeName(wish.category), 'category 확인')
   check(
@@ -339,7 +357,7 @@ export async function planEdit(p, site, id, { replace, ...wish }) {
   await checkOptions(wish)
   const original = await post(p, site, id, 'editor')
   check(
-    original.emphasis !== 'lost',
+    body || original.emphasis !== 'lost',
     '편집기가 지우는 강조 서식(strong, em의 속성)을 되살릴 수 없어 이 글을 고치지 않습니다',
   )
   if (replace) {
@@ -353,6 +371,20 @@ export async function planEdit(p, site, id, { replace, ...wish }) {
   const next = wish.tables !== undefined ? editTables(original.html, wish.tables)
     : replace ? rewrite(original.html, replace) : { html: original.html, changes: [] }
   const changes = [...next.changes]
+  const contents = []
+  if (body) {
+    check(
+      body.title === (wish.title ?? original.title),
+      '원고의 제목이 이 글의 제목과 다릅니다. 글 번호를 확인하고, 제목도 바꾸려면 title을 함께 적으세요',
+    )
+    await writer(p, site, null, id).inspect(body.html)
+    for (const { file } of body.photos ?? []) contents.push(hash(await readFile(file)))
+    changes.push({
+      item: '본문 전체',
+      before: sizeOf(original.html),
+      after: sizeOf(body.html, body.photos?.length ?? 0, body.linkCards?.length ?? 0),
+    })
+  }
   const before = (original.panel = await peek(p))
   const visibility = Object.keys(RADIO).find((k) => RADIO[k] === before.chosen)
   check(
@@ -382,12 +414,19 @@ export async function planEdit(p, site, id, { replace, ...wish }) {
       ? ['분류를 바꾸면 티스토리가 홈주제도 바꿀 수 있습니다. 비공개 글이라 되돌리지 못합니다']
       : []
   // The code stands for this post on this blog in this state, and for this exact change.
-  if (!replace && !wish.tables && fragile(original.html).length)
+  if (body) {
+    const gone = [...fragile(original.html), ...(/\[##_File\|/.test(original.html) ? ['첨부 파일'] : [])]
+    notes.push('지금 본문은 모두 사라집니다. backup에는 HTML만 있고 사진 파일은 없습니다' +
+      (gone.length ? '. 함께 사라지는 요소: ' + gone.join(', ') : ''))
+    if (wish.thumbnail === undefined)
+      notes.push('thumbnail을 적지 않았습니다. 본문 사진이 바뀌면 대표 이미지도 달라질 수 있습니다')
+  }
+  if (!replace && !body && !wish.tables && fragile(original.html).length)
     notes.push('본문에 민감한 요소가 있어 HTML을 편집하지 않습니다. 저장 후 원문과 대조합니다.')
   const { title, category, tags } = original
-  const separate = !!(wish.thumbnail && (replace || wish.tables))
+  const separate = !!(wish.thumbnail && (replace || body || wish.tables))
   // A new cover is saved from the basic editor, away from any HTML change. See applyEdit().
-  const restore = !!(wish.thumbnail && original.emphasis)
+  const restore = !!(wish.thumbnail && (body ? STYLED.test(body.html) : original.emphasis))
   const steps = [
     ...(separate ? ['본문 수정 후 확인', '썸네일만 별도 저장'] : restore ? ['썸네일과 발행 정보 저장'] : []),
     ...(restore ? ['썸네일 저장 때 지워진 강조 서식 되돌리기'] : []),
@@ -395,9 +434,10 @@ export async function planEdit(p, site, id, { replace, ...wish }) {
   const code = hash(
     JSON.stringify([site, String(id), stable(original.html), title, category, tags, before]) +
       JSON.stringify([stable(next.html), replace ?? null, wish, picture]) +
-      (separate ? 'separate-cover' : ''),
+      (separate ? 'separate-cover' : '') +
+      (body ? JSON.stringify([body.html, body.photos, body.linkCards, contents]) : ''),
   ).slice(0, 12)
-  return { id, original, html: next.html, changes, notes, code, wish, picture, separate, restore, steps }
+  return { id, original, body, html: next.html, changes, notes, code, wish, picture, separate, restore, steps }
 }
 /**
  * Apply a planned edit. p is the tab that planEdit() left open in HTML mode. fresh is an untouched
@@ -455,7 +495,14 @@ async function editOnce(p, fresh, site, plan, replace) {
   await allowed(site, 'edit')
   let tab = p
   let typed = null
-  if (replace || wish.tables) {
+  const warnings = []
+  if (plan.body) {
+    const shown = await cm(p)
+    check((keepEmphasis(original.html, shown) ?? shown) === original.html, '편집기 내용이 읽은 글과 다릅니다')
+    const filled = await writer(p, site, null, id).refill(plan.body, original)
+    typed = filled.html
+    warnings.push(...filled.warnings)
+  } else if (replace || wish.tables) {
     check(
       keepEmphasis(original.html, await cm(p)) === original.html,
       '편집기 내용이 읽은 글과 다릅니다',
@@ -472,13 +519,15 @@ async function editOnce(p, fresh, site, plan, replace) {
     } else await openEditor(tab, site, id)
   }
   try {
-    return await finishEdit(tab, site, plan, typed)
+    const done = await finishEdit(tab, site, plan, typed)
+    done.notes.push(...warnings)
+    return done
   } catch (e) {
     if (e.code !== 'PUBLISH_UNCERTAIN') await closePanel(tab)
     throw e
   }
 }
-async function finishEdit(p, site, { id, original, wish, samePanel }, html) {
+async function finishEdit(p, site, { id, original, body, wish, samePanel }, html) {
   const start = await metadata(p)
   check(
     start.title === original.title &&
@@ -496,6 +545,7 @@ async function finishEdit(p, site, { id, original, wish, samePanel }, html) {
   await addTags(p, without(tags, original.tags))
   const wanted = { title: wish.title ?? original.title, category, tags, html: html ?? original.html }
   if (wish.tables) wanted.tableEdit = true
+  if (body) wanted.newBody = true
   if (html === null && original.emphasis) wanted.bare = true
   const m = await metadata(p)
   check(
