@@ -83,10 +83,28 @@ export async function visit(p, site, path, query = {}) {
 }
 // A dialog that opens during a click belongs to the user unless the caller expects it.
 export async function click(p, selector, label, { dialog = false } = {}) {
-  const receipt = await p.click(selector, { label })
+  const press = () => p.click(selector, { label })
+  // Looking a button up by role can hang while embedded videos load. Nothing was pressed yet.
+  const receipt = await press().catch((e) => {
+    if (!selector.startsWith('loc=role:') || !/getFullAXTree/.test(e.message)) throw e
+    return press()
+  })
   if (receipt?.dialog && !dialog) throw dialogFailure(receipt.dialog)
   return receipt
 }
+// A press on something still moving is lost: the mouse goes down on it and up beside it.
+export const settle = (p, selector) =>
+  p.evaluate(async (selector) => {
+    let last = null
+    for (let still = 0, i = 0; still < 5 && i < 60; i++) {
+      const r = document.querySelector(selector)?.getBoundingClientRect()
+      if (!r?.width) return
+      const now = [r.left, r.top, r.width, r.height].map(Math.round).join()
+      still = now === last ? still + 1 : 0
+      last = now
+      await new Promise((x) => setTimeout(x, 50))
+    }
+  }, selector)
 export const cm = (p) =>
   p.evaluate(() => document.querySelector('.cm-s-tistory-html')?.CodeMirror?.getValue())
 export async function changeMode(p, name) {
@@ -108,10 +126,26 @@ export async function changeMode(p, name) {
       return r.width && r.height && b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
     }) + 1
   }
-  await p.waitForFunction(modeButton, current, { timeout: 10000 })
-  const index = await p.evaluate(modeButton, current)
-  requireThat(index, '편집 모드 버튼이 가려졌습니다')
-  await click(p, 'button:has(> .mce-txt) >> nth=' + (index - 1), '작성 모드 목록 열기')
+  // Opening this list changes nothing, so a press the toolbar was not ready for is made again.
+  for (let left = 2; ; left--) {
+    await p.waitForFunction(modeButton, current, { timeout: 10000 })
+    const index = await p.evaluate(modeButton, current)
+    try {
+      requireThat(index, '편집 모드 버튼이 가려졌습니다')
+      await click(p, 'button:has(> .mce-txt) >> nth=' + (index - 1), '작성 모드 목록 열기')
+      break
+    } catch (e) {
+      if (!left || e.code) throw e
+      await new Promise((x) => setTimeout(x, 700))
+    }
+  }
+  // The basic editor shows the body it held before, then replaces every element of it.
+  // Mark the old ones to see that happen. The words alone cannot tell the two apart.
+  if (name === '기본모드')
+    await p.evaluate(() => {
+      const { body } = document.querySelector('#editor-tistory_ifr')?.contentDocument ?? {}
+      for (const el of body?.children ?? []) el.heldBefore = true
+    })
   const r = await click(p, 'text="' + name + '"', '편집 모드 전환', { dialog: true })
   if (r.dialog) {
     requireThat(
@@ -129,6 +163,17 @@ export async function changeMode(p, name) {
     }[name],
     { timeout: 5000 },
   )
+  if (name === '기본모드')
+    await p
+      .waitForFunction(
+        () => {
+          const { children } = document.querySelector('#editor-tistory_ifr').contentDocument.body
+          return children.length > 0 && [...children].every((el) => !el.heldBefore)
+        },
+        undefined,
+        { timeout: 5000 },
+      )
+      .catch(() => {})
 }
 // The next two work on a new post and on a published one. The caller checks the screen first.
 export async function pickCategory(p, name) {

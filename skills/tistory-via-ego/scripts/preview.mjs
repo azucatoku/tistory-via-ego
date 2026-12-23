@@ -112,39 +112,48 @@ async function look(p, site, title, mobile) {
         ).length,
       }
     })
-  if ((await inspectPreview()).unloaded) {
-    await p.evaluate(() =>
-      document
-        .querySelector('iframe[srcdoc]')
-        .contentDocument.querySelectorAll(
-          '.contents_style img,.entry-content img,.article-view img',
-        )
-        .forEach((x) => (x.loading = 'eager')),
-    )
-    await p
-      .waitForFunction(
-        () =>
-          [
-            ...document
-              .querySelector('iframe[srcdoc]')
-              .contentDocument.querySelectorAll(
-                '.contents_style img,.entry-content img,.article-view img',
-              ),
-          ].every((x) => x.complete && x.naturalWidth),
-        undefined,
-        { timeout: 6500 },
+  const read = async () => {
+    if ((await inspectPreview()).unloaded) {
+      await p.evaluate(() =>
+        document
+          .querySelector('iframe[srcdoc]')
+          .contentDocument.querySelectorAll(
+            '.contents_style img,.entry-content img,.article-view img',
+          )
+          .forEach((x) => (x.loading = 'eager')),
       )
-      .catch(() => {})
+      await p
+        .waitForFunction(
+          () =>
+            [
+              ...document
+                .querySelector('iframe[srcdoc]')
+                .contentDocument.querySelectorAll(
+                  '.contents_style img,.entry-content img,.article-view img',
+                ),
+            ].every((x) => x.complete && x.naturalWidth),
+          undefined,
+          { timeout: 6500 },
+        )
+        .catch(() => {})
+    }
+    const { imageRows, ...result } = await inspectPreview()
+    result.layout = await p.evaluate(measure, { target: 'preview' })
+    const html = await cm(p)
+    const wanted = await p.evaluate(outline, { html })
+    const shown = await p.evaluate(outline, { target: 'preview', html })
+    result.textMatches = shown.textMatches
+    result.flow = shown.items
+    result.flowMatches = wanted.comparable ? wanted.items === shown.items : result.textMatches
+    result.tablesMatch = wanted.grid === shown.grid
+    return { imageRows, result }
   }
-  const { imageRows, ...result } = await inspectPreview()
-  result.layout = await p.evaluate(measure, { target: 'preview' })
-  const html = await cm(p)
-  const wanted = await p.evaluate(outline, { html })
-  const shown = await p.evaluate(outline, { target: 'preview', html })
-  result.textMatches = shown.textMatches
-  result.flow = shown.items
-  result.flowMatches = wanted.comparable ? wanted.items === shown.items : result.textMatches
-  result.tablesMatch = wanted.grid === shown.grid
+  // The page can still be drawn once more while it is read. Then nothing of it is kept.
+  const { imageRows, result } = await read().catch(async (e) => {
+    if (!/스킨 본문 영역 확인 필요/.test(e.message)) throw e
+    await drawn(!!mobile)
+    return read()
+  })
   await click(p, 'loc=role:button[name="닫기"]', '미리보기 닫기')
   await p.waitForFunction(() => !document.querySelector('iframe[srcdoc]'), undefined, timeout)
   result.media = imageKeys(site, imageRows)

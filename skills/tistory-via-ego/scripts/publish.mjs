@@ -13,6 +13,7 @@ import {
   pickCategory,
   removeTag,
   requireThat as check,
+  settle,
   route,
 } from './common.mjs'
 import { editTables, fragile, keepEmphasis, rewrite, safeName, sameTags, stable, tagKey, uniqueTags } from './draft.mjs'
@@ -149,6 +150,8 @@ export async function fillPanel(p, { thumbnail, topic, comments }) {
 export async function openPanel(p) {
   await click(p, '#publish-layer-btn', '발행 정보 열기')
   await p.waitForSelector('#publish-btn', { timeout: 8000 })
+  // It slides up while the post's settings load.
+  await settle(p, '#publish-btn')
 }
 export async function choose(p, visibility) {
   check(Object.hasOwn(BUTTON, visibility), 'visibility는 private 또는 public입니다')
@@ -166,14 +169,23 @@ export async function choose(p, visibility) {
   }
 }
 // Leave nothing half done on the screen. A panel set to public is one stray click from public.
-export const closePanel = (p) =>
-  p
-    .evaluate(() => !!document.querySelector('#unpublish-btn'))
-    .then((open) => open && click(p, '#unpublish-btn', '발행 정보 닫기'))
-    .catch(() => {})
+export const closePanel = (p) => shutPanel(p).catch(() => {})
+// Cancelling twice is harmless. The panel fades out for about a quarter of a second and counts
+// as an open window until then.
+export async function shutPanel(p) {
+  const shut = () => !document.querySelector('#publish-btn')?.offsetWidth
+  for (let left = 2; !(await p.evaluate(shut)); left--) {
+    await settle(p, '#unpublish-btn')
+    await click(p, '#unpublish-btn', '발행 정보 닫기')
+    const closed = await p.waitForFunction(shut, undefined, { timeout: 3000 }).then(() => true, () => false)
+    if (closed) return
+    check(left, '발행 정보 창이 닫히지 않았습니다')
+  }
+}
 // One press, and only while the panel still shows what was checked. Leaving the editor is the
 // only sign that the blog accepted it.
 export async function press(p, agreed) {
+  await settle(p, '#publish-btn')
   const now = await panel(p)
   check(
     ['chosen', 'button', 'date'].every((k) => now[k] === agreed[k]),
@@ -321,9 +333,7 @@ async function peek(p) {
   await openPanel(p)
   const { chosen, button, date = null } = await panel(p)
   const shown = { ...(await readPanel(p)), chosen, button, date }
-  await click(p, '#unpublish-btn', '발행 정보 닫기')
-  // The panel fades out for about a quarter of a second and counts as an open window until then.
-  await p.waitForFunction(() => !document.querySelector('#publish-btn')?.offsetWidth, undefined, { timeout: 8000 })
+  await shutPanel(p)
   return shown
 }
 

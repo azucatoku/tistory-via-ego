@@ -496,11 +496,24 @@ export function writer(p, site, session = null, editId = null) {
         return d.body.children.length - 1
       }, cards.length > 0)
       await p.keyboard.paste(link)
-      const pasted = await p.evaluate((url) => {
-        const d = document.querySelector('#editor-tistory_ifr').contentDocument
+      // The address can arrive late while photos load. Right after it does, the editor may lose the
+      // focus and clear its own caret. Let that happen, then put the caret back: Enter makes the card.
+      const pasted = await p.evaluate(async (url) => {
+        const { body } = document.querySelector('#editor-tistory_ifr').contentDocument
+        for (let i = 0; i < 50 && body.lastElementChild?.textContent.trim() !== url; i++)
+          await new Promise((x) => setTimeout(x, 100))
+        await new Promise((x) => setTimeout(x, 300))
+        const frame = document.querySelector('#editor-tistory_ifr')
+        const d = frame.contentDocument
         const line = d.body.lastElementChild
-        return line?.matches('p') && line.textContent.trim() === url &&
-          line.contains(d.getSelection().focusNode)
+        if (!line?.matches('p') || line.textContent.trim() !== url) return false
+        if (!line.contains(d.getSelection().focusNode)) {
+          frame.focus()
+          d.body.focus()
+          d.getSelection().selectAllChildren(line)
+          d.getSelection().collapseToEnd()
+        }
+        return line.contains(d.getSelection().focusNode)
       }, link)
       check(pasted, '링크 카드용 주소를 본문 끝에 붙여넣지 못했습니다')
       await p.keyboard.press('Enter')
@@ -673,7 +686,15 @@ export function writer(p, site, session = null, editId = null) {
         const button = document.querySelector('button[aria-label="첨부"]')
         if (button?.getBoundingClientRect().top < 0) button.scrollIntoView({ block: 'start' })
       })
-    await click(p, 'loc=role:button[name="첨부"]', '첨부 파일 선택')
+    // The editor keeps hidden copies of its toolbar. Asking for the button by role reads the whole
+    // page each time, which can hang while embedded videos load.
+    const attach = '[role=button][aria-label="첨부"]'
+    const at = await p.evaluate(
+      (s) => [...document.querySelectorAll(s)].findIndex((b) => b.offsetWidth),
+      attach,
+    )
+    check(at >= 0, '첨부 버튼을 찾지 못했습니다')
+    await click(p, attach + ' >> nth=' + at, '첨부 파일 선택')
     const pending = p.waitForFileChooser({ timeout: 6000 })
     await click(p, image ? 'text="사진"' : 'text="파일"', '첨부 유형 선택')
     const chooser = await pending
