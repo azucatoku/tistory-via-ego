@@ -41,7 +41,8 @@ const SETTLE = 1500
 const pause = (ms) => new Promise((r) => setTimeout(r, ms))
 // Resume only the draft begun in the same document. A reloaded draft is read-only.
 // The document itself records whether it may be written to, because a ticket can be copied.
-export function writer(p, site, session = null) {
+// editId names a published post. Its edit screen is then the only page this writer accepts.
+export function writer(p, site, session = null, editId = null) {
   let active = session
   // True once this tab may hold typed text. Such a tab is never closed as if it were empty.
   let touched = !!session
@@ -58,21 +59,23 @@ export function writer(p, site, session = null) {
     )
   site = origin(site)
   async function guard(title) {
-    const url = await route(p, site, '/manage/newpost')
+    const url = await route(p, site, '/manage/newpost' + (editId ? '/' + editId : ''))
     check(
       url.searchParams.get('type') === 'post' &&
         url.searchParams.getAll('type').length === 1 &&
         [...url.searchParams.keys()].every((k) => ['type', 'returnURL'].includes(k)),
-      '새 글 전용',
+      editId ? '글 수정 화면이 아닙니다' : '새 글 전용',
     )
     check(
       await p.evaluate(
-        () =>
+        (published) =>
           ![...document.querySelectorAll('[role=dialog],dialog[open]')].some(
             (x) => x.offsetWidth && !x.classList.contains('mce-tinymce-inline'),
           ) &&
-          document.querySelector('a.action')?.innerText.trim() === '임시저장' &&
-          !!document.querySelector('a.count'),
+          (published ||
+            (document.querySelector('a.action')?.innerText.trim() === '임시저장' &&
+              !!document.querySelector('a.count'))),
+        !!editId,
       ),
       '편집기 상태 확인 필요',
     )
@@ -308,7 +311,32 @@ export function writer(p, site, session = null) {
   }
   async function mode(title, name) {
     await editing(title)
+    const html = name === '기본모드' ? await cm(p) : null
     await changeMode(p, name)
+    // The basic editor comes up with the body it held before and takes the HTML a moment later.
+    // Whatever is typed in between is lost or lands in the wrong place. If the two cannot be
+    // compared, go on: the checks before saving read the whole body again.
+    if (html)
+      await p
+        .waitForFunction(
+          (html) => {
+            const words = (root) => {
+              root.querySelectorAll('figure,.fileblock').forEach((el) => el.remove())
+              return root.textContent.replace(/[\s\u200b\ufeff]/g, '')
+            }
+            const t = document.createElement('template')
+            t.innerHTML = html.replace(/\[##_[\s\S]*?_##\]/g, '')
+            const { body } = document.querySelector('#editor-tistory_ifr').contentDocument
+            return (
+              body.querySelectorAll('figure[data-ke-type=image]').length ===
+                (html.match(/\[##_Image\|/g) || []).length &&
+              words(body.cloneNode(true)) === words(t.content)
+            )
+          },
+          html,
+          { timeout: 5000 },
+        )
+        .catch(() => {})
     return name
   }
   async function inspect(html, cards = []) {
@@ -365,10 +393,11 @@ export function writer(p, site, session = null) {
           )
             note('만료되는 서명 주소', a.name)
           if (a.name === 'style' && /url\s*\(|expression\s*\(|@import/i.test(a.value)) {
-            // Only Tistory's generated card thumbnail may use a CSS background URL.
+            // Only Tistory's generated card thumbnail may use a CSS background URL. It leaves the
+            // URL empty when it could not fetch the picture.
             const card = e.matches('div.og-image') && e.closest(og)
             const generated = card && cards.includes(card.querySelector('a[href]')?.href) &&
-              /^\s*background-image:\s*url\(\s*(['"]?)https?:\/\/[^'"()\s<>\\]+\1\s*\)\s*;?\s*$/i.test(a.value)
+              /^\s*background-image:\s*url\(\s*(['"]?)(?:https?:\/\/[^'"()\s<>\\]+)?\1\s*\)\s*;?\s*$/i.test(a.value)
             if (!generated) note('외부 자원을 부르는 스타일', a.name)
           }
           if (a.name === 'data-ke-type' && a.value === 'html') note('HTML 블록', a.name)
@@ -416,6 +445,36 @@ export function writer(p, site, session = null) {
       throw Object.assign(e, { code: e.code ?? 'STAGE_INCOMPLETE', ticket })
     }
     return ticket
+  }
+  /**
+   * Replace the whole body of the published post open in this tab, photos and cards included, and
+   * check both previews. Nothing is saved. Returns the HTML as the editor itself writes it, because
+   * that is what a later visit reads back.
+   */
+  async function refill(draft, { title, category, tags }) {
+    check(editId, '글 수정 화면에서만 본문을 바꿉니다')
+    active = {
+      site, title, category, tags,
+      documentId: await documentId(),
+      images: 0, files: 0, requested: {}, originals: [],
+    }
+    await mode(title, 'HTML')
+    await typeHtml(p, '<p>&nbsp;</p>')
+    if (draft.photos?.length) await place(title, draft.html, draft.photos)
+    else await write(title, draft.html)
+    if (draft.linkCards?.length) await appendCards(title, draft.linkCards)
+    const written = await cm(p)
+    const { warnings } = await review(active)
+    await mode(title, '기본모드')
+    await mode(title, 'HTML')
+    const plain = await cm(p)
+    const kept = keepEmphasis(written, plain)
+    check(kept !== null, '본문을 바꾸는 동안 지워진 강조 서식을 되살리지 못했습니다')
+    // The editor fills an empty paragraph when it opens the post again. Save it filled already.
+    const html = kept.replace(/(<p\b[^>]*>)(<\/p>)/g, '$1&nbsp;$2')
+    check(active.outline === (await digest(html)), '미리보기 이후 내용 변경')
+    if (html !== plain) await typeHtml(p, html)
+    return { html, warnings }
   }
   // Let the editor fetch and render each card. Never synthesize OG markup or CDN URLs.
   async function appendCards(title, links) {
@@ -975,7 +1034,9 @@ export function writer(p, site, session = null) {
     blank,
     drafts,
     begin,
+    inspect,
     stage,
+    refill,
     review,
     category,
     tags,

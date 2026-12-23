@@ -19,7 +19,7 @@ Because it uses the same pages a person does, it is loosely coupled to Tistory. 
 | Appends native Tistory link cards and removes duplicate URL lines | Save when card order or destinations differ |
 | Compares text and photo order with both previews | Schedule posts, or delete posts and drafts |
 | Reopens the saved or published post and checks that nothing is missing | Change your skin, ads or blog settings |
-| Edits the wording, tables, title, category, tags and thumbnail of live posts | Change the body photos, visibility or date of live posts |
+| Edits the wording, tables, title, category, tags and thumbnail of live posts, or replaces the whole body and its photos with a new manuscript | Change the visibility or date of live posts |
 | Adds a category you ask for, first or last in its group, saved at once | Rename, reorder or delete existing categories |
 
 ## Choose where it stops
@@ -80,7 +80,7 @@ Both are off at first. To use them, create `.tistory-via-ego.json` in your home 
 { "https://blog.example.invalid": { "publish": true, "edit": true } }
 ```
 
-Posts are published privately unless you say public. You can also set the thumbnail, topic and comments. For a published post the agent can change wording, title, category, tags, thumbnail, topic (public posts only) and comments. It backs up the original, shows you each change and applies it to the live post only after you agree. Visibility and the original date stay. Wording is not changed in posts that contain scripts or slides, because the HTML editor can damage them.
+Posts are published privately unless you say public. You can also set the thumbnail, topic and comments. For a published post the agent can change wording, the whole body with its photos, title, category, tags, thumbnail, topic (public posts only) and comments. It backs up the original, shows you each change and applies it to the live post only after you agree. Visibility and the original date stay. Wording is not changed in posts that contain scripts or slides, because the HTML editor can damage them.
 
 ## If it stops
 

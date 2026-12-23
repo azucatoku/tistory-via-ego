@@ -807,7 +807,7 @@ function photoPage(t, { stuck = -1 } = {}) {
     if (mode) {
       // The first click opens the mode list. The second one chooses.
       if (menu && mode === 'HTML') toHtml()
-      else if (menu) toRich()
+      else if (menu) p.lag ? setTimeout(toRich, 60) : toRich()
       if (menu) label.textContent = mode
       menu = !menu
       return {}
@@ -1045,7 +1045,8 @@ async function blog(t) {
       if (b.failFinish) throw Error('finish failed')
     },
     newPage: async () => {
-      const p = page(t, b.store),
+      // lag: the basic editor shows its former body for a moment after the switch.
+      const p = b.rich ? Object.assign(cardPage(t), { lag: true }) : page(t, b.store),
         { goto, fill, click } = p
       let held = null
       Object.assign(p, {
@@ -1211,7 +1212,8 @@ async function liveBlog(t, settings) {
       for (const tag of editing.tags) addTag(tag)
     }
     p.keyboard.paste = async (v) => {
-      if (!editing) return paste(v)
+      // An address goes into the basic editor, where it becomes a link card.
+      if (!editing || v.startsWith('https://')) return paste(v)
       p.html = b.spoil ? b.spoil(v) : v
     }
     const pick = (id) => {
@@ -1840,6 +1842,83 @@ test('save body first, then only the cover, and check the image on category page
   assert.equal(hidden.categoryCover, null)
   assert.equal(b.presses, 5)
 })
+test('a whole body is replaced with new photos and cards, then the cover', async (t) => {
+  const b = await liveBlog(t, { edit: true })
+  const { job } = require(root + 'job.mjs')
+  b.rich = true
+  b.edits = []
+  const old = '<p>' + token('old/pic', 'old.png') + '</p><p>예전 글</p>'
+  const live = { id: '42', title: '봄', html: old, category: '식물', tags: ['화분'],
+    date: '2022-02-10 09:00', visibility: '공개', panel: { comments: true, topic: '- 취미', thumbnail: 'old/one' } }
+  b.posts.push(live)
+  for (const name of ['a.png', 'b.png', 'cover.webp']) await writeFile(join(b.dir, name), name)
+  const lead = '<b class="lead">새 잎</b>'
+  const manuscript = {
+    until: 'compose', site, title: '봄', category: '다른 분류', tags: ['다른 태그'],
+    html: '<p data-tc-photo="1"></p><p>' + lead + '이 났다.</p><p data-tc-photo="2"></p><p>끝.</p>',
+    photos: [{ file: 'a.png', alt: '첫 잎', caption: '봄' }, { file: 'b.png', alt: '둘째 잎' }],
+    linkCards: [site + '/one'],
+  }
+  const file = join(b.dir, 'body.json')
+  const run = async (more = {}, changed = {}) => {
+    await writeFile(file, JSON.stringify({ ...manuscript, ...changed }))
+    await writeFile(b.file, JSON.stringify({ do: 'edit', site, id: 42, body: 'body.json', thumbnail: 'cover.webp', ...more }))
+    return job(b.file)
+  }
+  const plan = await run()
+  assert.equal(plan.ok, true, JSON.stringify(plan))
+  assert.deepEqual([live.html, b.presses], [old, 0])
+  assert.deepEqual(plan.changes[0], { item: '본문 전체',
+    before: '글 3자, 사진 1장, 링크 카드 0개', after: '글 8자, 사진 2장, 링크 카드 1개' })
+  assert.match(plan.warnings[0], /모두 사라집니다/)
+  assert.equal(JSON.parse(await readFile(plan.backup, 'utf8')).html, old)
+  // Another post's manuscript, mixed requests and a photo changed after consent all stop.
+  assert.match((await run({}, { title: '여름' })).message, /제목이 이 글의 제목과 다릅니다/)
+  assert.match((await run({ replace: [{ from: '예전', to: '새' }] })).message, /함께 쓰지 않습니다/)
+  assert.match((await run({}, { html: manuscript.html + '<script>1</script>' })).message, /허용되지 않은 HTML/)
+  await writeFile(join(b.dir, 'a.png'), 'changed')
+  assert.equal((await run({ confirm: plan.confirm })).code, 'CONFIRM_AGAIN')
+  await writeFile(join(b.dir, 'a.png'), 'a.png')
+  assert.deepEqual([live.html, b.presses], [old, 0])
+  const done = await run({ confirm: plan.confirm })
+  assert.equal(done.ok, true, JSON.stringify(done))
+  assert.ok(!live.html.includes('예전 글') && !live.html.includes('old/pic'))
+  assert.ok(live.html.includes(lead), live.html)
+  assert.match(live.html, /up0[\s\S]*새 잎[\s\S]*up1[\s\S]*끝\.[\s\S]*data-ke-type="opengraph"/)
+  // The manuscript's own category and tags are not applied to a published post.
+  assert.deepEqual([live.title, live.category, live.tags, live.date, live.visibility, live.panel.topic],
+    ['봄', '식물', ['화분'], '2022-02-10 09:00', '공개', '- 취미'])
+  // Body, cover, then the emphasis that saving the cover removed.
+  assert.deepEqual(b.edits.map((x) => x.panel.thumbnail), ['old/one', 'new/coverwebp', 'new/coverwebp'])
+  assert.equal(plan.steps.length, 3)
+  assert.equal(done.categoryCover.checked, true)
+})
+test('a new body that previews wrongly or is stored differently is never saved again', async (t) => {
+  const b = await liveBlog(t, { edit: true })
+  const { job } = require(root + 'job.mjs')
+  const live = { id: '42', title: '봄', html: '<p>예전 글</p>', category: '식물', tags: [],
+    date: '2022-02-10 09:00', visibility: '공개', panel: { thumbnail: 'old/one' } }
+  b.posts.push(live)
+  await writeFile(join(b.dir, 'cover.webp'), 'image')
+  await writeFile(join(b.dir, 'body.json'),
+    JSON.stringify({ until: 'compose', site, title: '봄', blocks: ['새 글', '둘째 줄'] }))
+  b.rich = true
+  const run = async (confirm) => {
+    await writeFile(b.file, JSON.stringify({ do: 'edit', site, id: 42, body: 'body.json', thumbnail: 'cover.webp', confirm }))
+    return job(b.file)
+  }
+  const { confirm } = await run()
+  const task = await globalThis.taskSpace()
+  const { newPage } = task
+  task.newPage = async () => Object.assign(await newPage(), { tamper: (s) => s.replace('둘째 줄', '') })
+  assert.match((await run(confirm)).message, /미리보기 본문 불일치/)
+  assert.deepEqual([live.html, b.presses], ['<p>예전 글</p>', 0])
+  task.newPage = newPage
+  b.keep = (s) => s.replace('둘째 줄', '둘째')
+  const stopped = await run(confirm)
+  assert.equal(stopped.code, 'EDIT_SPLIT_STOPPED', JSON.stringify(stopped))
+  assert.deepEqual([b.presses, live.panel.thumbnail], [1, 'old/one'])
+})
 test('written emphasis survives every kind of edit', async (t) => {
   const b = await liveBlog(t, { edit: true })
   const { job } = require(root + 'job.mjs')
@@ -1909,6 +1988,33 @@ test('emphasis is put back only where its text pairs up', () => {
   assert.equal(keepEmphasis(written, html.replace('<b>가</b> ', '가 ')), null)
   assert.equal(keepEmphasis(written, html.replace('나 다', '나')), null)
   assert.equal(keepEmphasis('<b class="x">가<i></b></i>', '<b>가</b>'), null)
+})
+test('a shortened card title is not a cut-off body', () => {
+  const { measure } = require(root + 'layout.mjs')
+  const wide = (html) => {
+    const w = new JSDOM('<div class="contents_style">' + html + '</div>', { runScripts: 'outside-only' }).window
+    w.HTMLElement.prototype.getClientRects = () => [1]
+    Object.defineProperty(w.HTMLElement.prototype, 'innerText', { get() { return this.textContent } })
+    const el = w.document.querySelector('.wide')
+    el.style.overflowX = 'hidden'
+    Object.defineProperties(el, { clientWidth: { value: 100 }, scrollWidth: { value: 200 } })
+    return w.eval('(' + measure.toString() + ')')({}).clipped
+  }
+  assert.equal(wide('<p class="wide">긴 줄</p>'), 1)
+  assert.equal(wide('<figure data-ke-type="opengraph"><a href="/1"><p class="wide">긴 제목</p></a></figure>'), 0)
+})
+test('a card whose picture Tistory could not fetch is still a card', async (t) => {
+  const p = cardPage(t)
+  const { press } = p.keyboard
+  p.keyboard.press = async (key) => {
+    await press(key)
+    p.d.querySelector('iframe').contentDocument.querySelectorAll('.og-image')
+      .forEach((x) => x.setAttribute('style', 'background-image: url();'))
+  }
+  const w = writer(p, site)
+  const ticket = await w.stage({ ...draft, linkCards: [site + '/one'] })
+  await w.save(ticket, await w.review(ticket))
+  assert.equal(p.saves, 1)
 })
 test('a link card does not cost the manuscript its emphasis', async (t) => {
   const p = cardPage(t)

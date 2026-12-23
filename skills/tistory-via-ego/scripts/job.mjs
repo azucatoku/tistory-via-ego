@@ -451,13 +451,15 @@ const TASKS = {
   ],
   // Without confirm, show what would change and keep a copy of the post. With it, change it.
   edit: [
-    ['site', 'id', 'replace', 'tables', ...EDITABLE, 'confirm', 'folder'],
-    async ({ site, id, replace, confirm, folder, ...wish }) => {
+    ['site', 'id', 'replace', 'tables', 'body', ...EDITABLE, 'confirm', 'folder'],
+    async ({ site, id, replace, body: manuscript, confirm, folder, ...wish }) => {
       site = origin(site)
       await allowed(site, 'edit')
+      // A whole new body is written as a post job. Only its html or blocks, photos and cards count.
+      const body = manuscript && read(JSON.parse(await text(manuscript)), dirname(manuscript))
       return alone(site, () =>
         reading('글 수정 ' + id, async (p, task) => {
-          const plan = await planEdit(p, site, id, { replace, ...wish })
+          const plan = await planEdit(p, site, id, { replace, body, ...wish })
           const { title, category, tags, html, visibility, panel } = plan.original
           const shared = { title, url: site + '/' + id, changes: plan.changes }
           if (plan.steps.length) shared.steps = plan.steps
@@ -592,7 +594,7 @@ const TASKS = {
     },
   ],
 }
-const PATHS = ['file', 'db', 'output', 'css', 'base', 'mobile', 'ads']
+const PATHS = ['file', 'db', 'output', 'css', 'base', 'mobile', 'ads', 'body']
 async function run(path) {
   const input = JSON.parse(await text(path))
   if (input.do === undefined) return write(input, path)
