@@ -126,7 +126,8 @@ export async function changeMode(p, name) {
       return r.width && r.height && b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
     }) + 1
   }
-  // Opening this list changes nothing, so a press the toolbar was not ready for is made again.
+  // Opening this list changes no text, so a press the toolbar was not ready for is made again,
+  // up to three times. A dialog is never pressed past.
   for (let left = 2; ; left--) {
     await p.waitForFunction(modeButton, current, { timeout: 10000 })
     const index = await p.evaluate(modeButton, current)

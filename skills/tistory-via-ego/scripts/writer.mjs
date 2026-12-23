@@ -507,13 +507,15 @@ export function writer(p, site, session = null, editId = null) {
         const d = frame.contentDocument
         const line = d.body.lastElementChild
         if (!line?.matches('p') || line.textContent.trim() !== url) return false
-        if (!line.contains(d.getSelection().focusNode)) {
+        // The caret alone is not enough. Enter goes to whatever holds the focus on the page.
+        const ready = () => document.activeElement === frame && line.contains(d.getSelection().focusNode)
+        if (!ready()) {
           frame.focus()
           d.body.focus()
           d.getSelection().selectAllChildren(line)
           d.getSelection().collapseToEnd()
         }
-        return line.contains(d.getSelection().focusNode)
+        return ready()
       }, link)
       check(pasted, '링크 카드용 주소를 본문 끝에 붙여넣지 못했습니다')
       await p.keyboard.press('Enter')
@@ -683,8 +685,6 @@ export function writer(p, site, session = null, editId = null) {
         const editor = document.querySelector('#editor-tistory_ifr')
         const main = editor?.closest('main')
         if (main?.scrollTop) main.scrollTop = 0
-        const button = document.querySelector('button[aria-label="첨부"]')
-        if (button?.getBoundingClientRect().top < 0) button.scrollIntoView({ block: 'start' })
       })
     // The editor keeps hidden copies of its toolbar. Asking for the button by role reads the whole
     // page each time, which can hang while embedded videos load.

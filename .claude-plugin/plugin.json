@@ -1,6 +1,6 @@
 {
   "name": "tistory-via-ego",
-  "version": "1.5.3",
+  "version": "1.5.4",
   "description": "티스토리 글을 AI와 함께 쓰고 PC·모바일 미리보기까지 확인해 임시저장하거나 발행하는 스킬. 발행과 수정은 직접 켠 블로그에서만",
   "author": { "name": "azucatoku" },
   "license": "MIT",

@@ -400,6 +400,34 @@ test('a press the toolbar missed is made again before the mode changes', async (
   await changeMode(p, '기본모드')
   assert.equal(missed, 2)
 })
+test('a dialog that opens with the mode list is not pressed past', async (t) => {
+  const { changeMode } = require(root + 'common.mjs')
+  const p = page(t)
+  let presses = 0
+  p.click = async () => (presses++, { dialog: { message: '알 수 없는 창' } })
+  await assert.rejects(changeMode(p, '기본모드'), (e) => !!e.code)
+  assert.equal(presses, 1)
+})
+test('a button that is still moving is pressed only after it stops', async (t) => {
+  const { settle } = require(root + 'common.mjs')
+  const p = page(t)
+  const b = p.d.body.appendChild(p.d.createElement('button'))
+  b.id = 'publish-btn'
+  let reads = 0
+  b.getBoundingClientRect = () => ({ left: 0, top: Math.max(0, 6 - reads++) * 10, width: 80, height: 30 })
+  await settle(p, '#publish-btn')
+  // Seven different places, then the same place five more times.
+  assert.equal(reads, 12)
+})
+test('a settings panel that never closes stops after three cancels', async (t) => {
+  const { shutPanel } = require(root + 'publish.mjs')
+  const p = page(t)
+  p.d.body.appendChild(p.d.createElement('button')).id = 'publish-btn'
+  let cancels = 0
+  p.click = async (s) => (assert.equal(s, '#unpublish-btn'), cancels++, {})
+  await assert.rejects(shutPanel(p), /닫히지 않았습니다/)
+  assert.equal(cancels, 3)
+})
 test('a settings panel that ignored the first cancel is cancelled again', async (t) => {
   const { shutPanel } = require(root + 'publish.mjs')
   const p = page(t)
@@ -939,14 +967,50 @@ test('a card is still made when the editor drops the caret right after the paste
   await writer(p, site).stage(compose({ title: draft.title, blocks: ['원문'], linkCards }))
   assert.equal((p.html.match(/data-ke-type="opengraph"/g) ?? []).length, 2)
 })
-test('a preview drawn again while it is read is read from the start', async (t) => {
+test('a card waits for an address that arrives late', async (t) => {
+  const p = cardPage(t)
+  const { paste } = p.keyboard
+  p.keyboard.paste = async (value) => {
+    if (value.startsWith('https://')) setTimeout(() => paste(value), 600)
+    else await paste(value)
+  }
+  await writer(p, site).stage(compose({ title: draft.title, blocks: ['원문'], linkCards: [site + '/one'] }))
+  assert.equal((p.html.match(/data-ke-type="opengraph"/g) ?? []).length, 1)
+})
+test('Enter is pressed for a card only while the editor holds the focus', async (t) => {
+  for (const stuck of [false, true]) {
+    const p = cardPage(t)
+    const frame = p.d.querySelector('iframe')
+    const { paste, press } = p.keyboard
+    let enters = 0
+    p.keyboard.paste = async (value) => {
+      await paste(value)
+      if (!value.startsWith('https://')) return
+      p.d.querySelector('textarea').focus()
+      if (stuck) frame.focus = frame.contentDocument.body.focus = () => {}
+    }
+    p.keyboard.press = async (key) => {
+      if (key === 'Enter') {
+        enters++
+        assert.equal(p.d.activeElement, frame)
+      }
+      return press(key)
+    }
+    const staged = writer(p, site).stage(compose({ title: draft.title, blocks: ['원문'], linkCards: [site + '/one'] }))
+    if (stuck) await assert.rejects(staged, /붙여넣지 못했습니다/)
+    else await staged
+    assert.equal(enters, stuck ? 0 : 1)
+  }
+})
+for (const [step, mark] of [['read', 'bareCardUrl'], ['measured', 'lowContrast']])
+test('a preview drawn again while it is ' + step + ' is read from the start', async (t) => {
   const p = page(t)
   const w = writer(p, site)
   const ticket = await w.stage(draft)
   const { evaluate } = p
   let reads = 0
   p.evaluate = async (fn, arg) => {
-    if (String(fn).includes('bareCardUrl') && !reads++) {
+    if (String(fn).includes(mark) && !reads++) {
       const { body } = p.d.querySelector('[srcdoc]').contentDocument
       const full = body.innerHTML
       body.innerHTML = ''
