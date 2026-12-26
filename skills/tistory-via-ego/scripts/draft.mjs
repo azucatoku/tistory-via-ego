@@ -1,7 +1,7 @@
 /** Pure helpers for composing and comparing drafts. No browser or file access. */
 import { basename, extname, isAbsolute } from 'node:path'
 import { hash, requireThat as check } from './common.mjs'
-import { decode } from './html.mjs'
+import { decode, opensEntity } from './html.mjs'
 import { confirmImages, validateAlt, validateImageLink } from './images.mjs'
 
 export { hash }
@@ -376,6 +376,49 @@ export function weave(old, html, photos) {
   return html
     .replace(SLOT, (_, n) => '<p>' + ordered[n - 1] + '</p>')
     .replace(/\r\n?/g, '\n')
+}
+
+// The manuscript as the editor will hold it, before any upload. Only the photo ids are made up.
+export const sketch = ({ html, photos = [] }) =>
+  html.replace(SLOT, (_, n) => {
+    const caption = entities(photos[n - 1].caption ?? '')
+    return '<p>[##_Image|kage@slot/' + n + '/|||' + JSON.stringify({ caption }) + '_##]</p>'
+  })
+// Names one manuscript without keeping any of it.
+export const manuscriptId = ({ title, html, photos = [] }) =>
+  hash(JSON.stringify([title, html, photos]))
+/**
+ * Tistory cuts a long autosave off, even inside a tag, an entity or a photo. Say whether found is
+ * the beginning of whole. Both list [kind, value] as outline() does, with photo ids hashed. Only a
+ * piece broken by the cut may differ, and it must still fit what the manuscript has there.
+ */
+export function isBeginning(found, whole, html) {
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+  const n = found.length - 1
+  if (n < 0 || !same(found.slice(0, n), whole.slice(0, n))) return false
+  const last = found[n]
+  if (same(last, whole[n])) return true
+  if (last[0] !== 'text') return false
+  const inText = whole[n]?.[0] === 'text'
+  const text = inText ? whole[n][1] : ''
+  if (text.startsWith(last[1])) return true
+  const photo = whole[inText ? n + 1 : n]
+  const broken = (pattern, fits) => {
+    const at = last[1].search(pattern)
+    return at !== -1 && text.startsWith(last[1].slice(0, at)) && fits(last[1].slice(at), text.slice(at))
+  }
+  return (
+    // Blank characters are not in the text, so a cut "&nbsp;" has nothing to be compared with.
+    broken(/&[#\w]*$/, (piece, rest) =>
+      opensEntity(piece, rest[0]) || (piece !== '&' && '&nbsp;'.startsWith(piece))) ||
+    broken(/<[^<>]*$/, (piece) => html.replace(/\s/g, '').includes(piece)) ||
+    broken(/\[(?:#(?:#(?:_.*)?)?)?$/s, (piece, rest) => {
+      if (rest || photo?.[0] !== 'img') return false
+      const id = /^\[##_Image\|kage@([^/]+\/[^/]+)\//.exec(piece)?.[1]
+      if (id) return hash(id) === photo[1]
+      return '[##_Image|kage@'.startsWith(piece) || /^\[##_Image\|kage@[^/]+(?:\/[^/]*)?$/.test(piece)
+    })
+  )
 }
 
 // Exclude only volatile CDN authentication fields from the second digest.

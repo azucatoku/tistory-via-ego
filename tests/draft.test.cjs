@@ -1,7 +1,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { JSDOM } = require('jsdom')
-const { mkdtemp, writeFile, readFile, utimes, rm } = require('node:fs/promises')
+const { mkdtemp, writeFile, readFile, readdir, utimes, rm } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const root = '../skills/tistory-via-ego/scripts/'
@@ -1531,6 +1531,95 @@ test('an autosave from the same minute is still the user’s when its content di
   b.autosave = { at: b.minute(), title: '새로 쓴 글', html: '<p>새 글</p>' }
   assert.equal((await b.run({ until: 'save', replaceAutosave: true })).code, 'AUTOSAVE_PENDING')
   assert.equal(b.saves(), 0)
+})
+test('a long post is recognized wherever its autosave was cut off, and nothing else is', (t) => {
+  const { hash, isBeginning, sketch } = require(root + 'draft.mjs')
+  const { outline } = require(root + 'layout.mjs')
+  const { window } = new JSDOM('', { runScripts: 'outside-only' })
+  t.after(() => window.close())
+  const read = window.eval('(' + outline.toString() + ')')
+  const items = (html) =>
+    JSON.parse(read({ html, links: true }).items).map(([k, v]) => [k, k === 'img' ? hash(v) : v])
+  const source = compose({
+    title: '긴 글',
+    blocks: [
+      { heading: '첫째 & 둘째' },
+      { image: { file: 'C:/a.png', alt: '잎', caption: '"가" & <나>' } },
+      ['그 아이’의 ', { text: '말', b: true }, ' · ', { text: '링크', href: 'https://a.invalid/?a=1&b=2' }],
+      '',
+      { image: { file: 'C:/b.png', alt: '' } },
+      '총평이다… 끝.',
+    ],
+  })
+  const ids = ['up0/id0', 'up1/id1']
+  // The editor stores some characters by name, and the photos as tokens.
+  const stored = source.html
+    .replace('’', '&rsquo;').replace('·', '&middot;').replace('…', '&hellip;')
+    .replace(/<p data-tc-photo="(\d)"><\/p>/g, (_, n) =>
+      '<p>' + token(ids[n - 1], 'x.png', n === '1' ? { caption: '"가" &amp; &lt;나&gt;' } : {}) + '</p>')
+  const whole = items(sketch(source))
+  let n = 0
+  for (const x of whole) if (x[0] === 'img') x[1] = hash(ids[n++])
+  const ours = (html) => isBeginning(items(html), whole, source.html)
+  const first = stored.indexOf('첫째') + 1
+  // One lone "&" of a blank line could be anything, so it is the one place that still stops.
+  for (let at = first; at <= stored.length; at++)
+    assert.equal(ours(stored.slice(0, at)), at !== stored.indexOf('&nbsp;') + 1, stored.slice(0, at).slice(-40))
+  assert.equal(ours(''), false)
+  const cut = stored.slice(0, stored.indexOf('&hellip;') + 5)
+  assert.equal(ours(cut), true)
+  for (const [from, to] of [
+    ['첫째', '첫쨰'], ['아이', '아 이는'], ['말', ''], ['b=2', 'b=3'], ['up0/id0', 'up9/id9'],
+    ['나&gt;', '다&gt;'], ['&rsquo;', '&lsquo;'], ['&hell', '&rsqu'], ['&hell', '… 내가 쓴 말'],
+    ['&hell', '&hell 내가 쓴 말'], ['&hell', '<내가 쓴 말'], ['&hell', '[##_내가 쓴 말'],
+  ]) {
+    assert.ok(cut.includes(from), from)
+    const other = cut.replace(from, () => to)
+    assert.equal(ours(other), false, to)
+  }
+  // A photo cut off in the middle is still that photo.
+  const photo = stored.slice(0, stored.indexOf('id1/') + 30)
+  assert.equal(ours(photo), true)
+  assert.equal(ours(photo.replace('up1/id1', 'up1/id2')), false)
+  assert.equal(ours(photo.replace('[##_', '글 [##_')), false)
+})
+test('a cut-off autosave of the previewed post is passed, any other one still stops', async (t) => {
+  const b = await liveBlog(t, { publish: true })
+  b.rich = true
+  await writeFile(join(b.dir, 'a.png'), 'x')
+  const text = '그 아이’의 이야기는 여기서 끝난다.'
+  const post = { blocks: ['첫 문단', { image: { file: 'a.png', alt: '잎', caption: '설명' } }, text, '마지막 문단'] }
+  const first = await b.run({ ...post, until: 'preview' })
+  assert.equal(first.ok, true, JSON.stringify(first))
+  const full = b.autosave
+  const cut = { ...full, html: full.html.slice(0, full.html.indexOf('’')) + '&rsquo' }
+  assert.match(cut.html, /\[##_Image\|/)
+  for (const theirs of [
+    { ...cut, title: '화분 2' },
+    { ...cut, html: cut.html.replace('첫 문단', '첫 문단을 고쳤다') },
+    { ...cut, html: cut.html.replace('id0', 'id7') },
+    { ...cut, html: cut.html + ' 내가 이어서 썼다' },
+  ]) {
+    assert.notDeepEqual(theirs, cut)
+    b.autosave = theirs
+    assert.equal((await b.run({ ...post, until: 'publish' })).code, 'AUTOSAVE_PENDING')
+    assert.equal(b.autosave, theirs)
+  }
+  // Without the same manuscript there is nothing to compare a cut-off text with.
+  b.autosave = cut
+  const changed = { blocks: [...post.blocks.slice(0, 3), '고친 문단'] }
+  assert.equal((await b.run({ ...changed, until: 'publish' })).code, 'AUTOSAVE_PENDING')
+  assert.equal(b.presses, 0)
+  // What is remembered between runs holds no words of the post.
+  const names = (await readdir(process.env.TEMP)).filter((x) => /^tistory-via-ego-\w+\.json$/.test(x))
+  assert.equal(names.length, 1)
+  const kept = JSON.parse(await readFile(join(process.env.TEMP, names[0]), 'utf8'))
+  assert.deepEqual(Object.keys(kept).sort(),
+    ['agreed', 'consumed', 'from', 'images', 'manuscript', 'outline', 'title', 'to'])
+  for (const x of [kept.title, kept.outline, kept.manuscript, ...kept.images]) assert.match(x, /^[\da-f]{64}$/)
+  const done = await b.run({ ...post, until: 'publish' })
+  assert.equal(done.ok, true, JSON.stringify(done))
+  assert.equal(b.presses, 1)
 })
 test('an autosave already given up is not asked about twice', async (t) => {
   const b = await blog(t)

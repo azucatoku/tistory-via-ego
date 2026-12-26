@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import * as archive from './archive.mjs'
 import { addCategory, parseCategory } from './category.mjs'
 import { failure, hash, origin, requireThat as check } from './common.mjs'
-import { compose, stable, validateDraft } from './draft.mjs'
+import { compose, manuscriptId, stable, validateDraft } from './draft.mjs'
 import { checkArticle, checkSkin } from './frontend.mjs'
 import { allowed, applyEdit, checkOptions, confirmPost, planEdit, verifyCategoryCover } from './publish.mjs'
 import * as reader from './reader.mjs'
@@ -116,19 +116,23 @@ const instant = (text) => {
   return Date.UTC(y, m - 1, d, h - 9, min)
 }
 // A preview leaves its text in the autosave, and so does reading a saved draft back. The time
-// only tells whether looking is worthwhile. The content decides whose autosave it is.
-async function isOurs(task, site, mine, savedAt) {
+// only tells whether looking is worthwhile. The content decides whose autosave it is. A long post
+// is cut off there, so it is compared with this run's manuscript when that is still the same one.
+async function isOurs(task, site, mine, savedAt, draft) {
   const time = instant(savedAt)
   if (!mine?.outline || time < mine.from - 60000 || time > mine.to + 60000) return false
   const p = await task.newPage()
   try {
-    const found = await writer(p, site).autosaved()
-    return found?.title === mine.title && found.outline === mine.outline
+    const V = writer(p, site)
+    const found = await V.autosaved()
+    if (found?.title !== mine.title) return false
+    if (found.outline === mine.outline) return true
+    return mine.manuscript === manuscriptId(draft) && (await V.beginningOf(draft, mine.images))
   } finally {
     await p.close().catch(() => {})
   }
 }
-async function enter(task, W, site, consent, last) {
+async function enter(task, W, site, consent, last, draft) {
   try {
     return await W.open({ replaceAutosave: consent })
   } catch (e) {
@@ -139,11 +143,11 @@ async function enter(task, W, site, consent, last) {
       e.code === 'AUTOSAVE_PENDING' &&
       last?.agreed === e.savedAt &&
       instant(e.savedAt) + 60000 <= last.from
-    if (!known && !(e.savedAt && (await isOurs(task, site, last, e.savedAt)))) throw e
+    if (!known && !(e.savedAt && (await isOurs(task, site, last, e.savedAt, draft)))) throw e
     return W.open({ replaceAutosave: e.savedAt })
   }
 }
-async function readBack(task, site, expected, mine) {
+async function readBack(task, site, expected, mine, draft) {
   const view = async (options) => {
     const V = writer(await task.newPage(), site)
     return [V, await V.open({ view: true, ...options })]
@@ -157,7 +161,7 @@ async function readBack(task, site, expected, mine) {
   // Loading the draft would replace an autosave that appeared since.
   if (autosave) {
     check(
-      await isOurs(task, site, { ...mine, to: Date.now() }, autosave),
+      await isOurs(task, site, { ...mine, to: Date.now() }, autosave, draft),
       '임시저장함에 제목은 있습니다. 다른 글이 자동저장되어 있어 본문은 열어 보지 않았습니다',
     )
     ;[V] = await view({ replaceAutosave: autosave })
@@ -204,7 +208,7 @@ async function enterAndSave(site, input, draft, name) {
   // A plain yes covers one run. Saved in the file, it must not answer for a later autosave.
   const used = [last?.consumed ?? []].flat()
   const consent = input.replaceAutosave === true ? !used.includes(name) : input.replaceAutosave
-  const mine = () => ({ from, to: Date.now(), ...W.written() })
+  const mine = () => ({ from, to: Date.now(), manuscript: manuscriptId(draft), ...W.written() })
   const note = (result, text) => (result.warnings = [...(result.warnings ?? []), text])
   const publishing = input.until === 'publish'
   let result,
@@ -220,13 +224,13 @@ async function enterAndSave(site, input, draft, name) {
           'ALREADY_TRIED',
         )
     }
-    const { autosave } = await enter(task, W, site, consent, last)
+    const { autosave } = await enter(task, W, site, consent, last, draft)
     agreed = autosave ?? agreed
     const ticket = await W.stage(draft, { repeat: publishing })
     const checked = await W.review(ticket)
     result = { ok: true, done: '미리보기까지 확인했습니다. 저장하지 않았습니다', title }
     if (checked.expected.thumbnail) result.thumbnailChecked = true
-    if (input.until === 'save') result = await saveOnce(task, site, W, ticket, checked, mine)
+    if (input.until === 'save') result = await saveOnce(task, site, W, ticket, checked, mine, draft)
     if (input.until === 'save' && checked.expected.thumbnail && !result.thumbnailChecked) {
       result.thumbnailChecked = false
       note(result, '별도 썸네일의 저장을 확인할 수 없습니다. 다시 저장하지 말고 발행할 때 같은 파일을 확인하세요.')
@@ -341,7 +345,7 @@ async function publishOnce(task, site, W, ticket, checked, options) {
     }
   }
 }
-async function saveOnce(task, site, W, ticket, checked, mine) {
+async function saveOnce(task, site, W, ticket, checked, mine, draft) {
   const { title } = ticket
   const unverified = (reason) => ({
     ok: false,
@@ -358,7 +362,7 @@ async function saveOnce(task, site, W, ticket, checked, mine) {
     if (e.code !== 'SAVE_UNCERTAIN') throw e
   }
   try {
-    const back = await readBack(task, site, checked.expected, mine())
+    const back = await readBack(task, site, checked.expected, mine(), draft)
     if (back.ok) {
       const result = { ok: true, done: '임시저장하고 다시 열어 원고와 같은 것을 확인했습니다', title }
       if (checked.expected.thumbnail)

@@ -53,6 +53,11 @@ export const decode = (text) =>
       if (bare(name.slice(0, n))) return NAMES.get(name.slice(0, n)) + name.slice(n)
     return all
   })
+// Whether a cut-off entity such as "&rsq" can be the beginning of this character.
+export const opensEntity = (piece, char) =>
+  !!char &&
+  (('&#' + char.codePointAt(0) + ';').startsWith(piece) ||
+    [...NAMES].some(([name, c]) => c === char && ('&' + name + ';').startsWith(piece)))
 
 /**
  * Report start(tag, attributes, line), end(tag, line) and text(value, line, raw) in order.
