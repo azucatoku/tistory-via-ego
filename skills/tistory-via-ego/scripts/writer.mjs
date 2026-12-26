@@ -24,6 +24,8 @@ import {
   insert,
   keepEmphasis,
   weave,
+  sketch,
+  isBeginning,
   VIDEO,
   fingerprint,
   compare,
@@ -165,6 +167,21 @@ export function writer(p, site, session = null, editId = null) {
   const digest = async (html) => {
     const { items, comparable } = await p.evaluate(outline, { html, links: true })
     return comparable ? hash(items) : null
+  }
+  // The same sequence item by item, with every photo reduced to a digest of its upload id.
+  const sequence = async (html) => {
+    const { items, comparable } = await p.evaluate(outline, { html, links: true })
+    if (!comparable) return null
+    return JSON.parse(items).map(([kind, value]) => [kind, kind === 'img' ? hash(value ?? '') : value])
+  }
+  const photoIds = (items) => (items ?? []).filter(([kind]) => kind === 'img').map(([, id]) => id)
+  // After autosaved(): whether this tab holds the beginning of the manuscript with these uploads.
+  async function beginningOf(draft, images) {
+    const [found, whole] = [await sequence(await cm(p)), await sequence(sketch(draft))]
+    if (!found || !whole || photoIds(whole).length !== images?.length) return false
+    let n = 0
+    for (const item of whole) if (item[0] === 'img') item[1] = images[n++]
+    return isBeginning(found, whole, draft.html)
   }
   // Read what the restore prompt offers, as digests. Accepting it keeps the autosave.
   async function autosaved() {
@@ -609,6 +626,7 @@ export function writer(p, site, session = null, editId = null) {
     active.originals = originals
     // What was meant to be in the editor. Mode switches may change the markup, not this.
     active.outline = await digest(value)
+    active.photoIds = photoIds(await sequence(value))
     return { length: value.length, hash: hash(value) }
   }
   // Edits made inside the rich editor have no manuscript to compare with.
@@ -1049,9 +1067,15 @@ export function writer(p, site, session = null, editId = null) {
   return {
     open,
     autosaved,
+    beginningOf,
     touched: () => touched,
     content: async () => ({ html: await cm(p) }),
-    written: () => active && { title: hash(active.title), outline: active.outline ?? null },
+    written: () =>
+      active && {
+        title: hash(active.title),
+        outline: active.outline ?? null,
+        images: active.photoIds ?? [],
+      },
     blank,
     drafts,
     begin,
